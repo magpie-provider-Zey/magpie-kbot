@@ -1,0 +1,166 @@
+{
+  "provider": "kbot",
+  "measuredAt": "2026-12-09",
+  "account": "账号库 kbot（夸克浏览器扩展登录态，utdId 已脱敏）",
+  "origins": {
+    "website": "https://kbot.quark.cn",
+    "agent": "https://browser-agent-api.quark.cn",
+    "member": "https://agent-member.quark.cn",
+    "login": "https://uop.quark.cn",
+    "access": "https://access-open.quark.cn",
+    "qr": "https://su.quark.cn"
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/harness/models",
+      "origin": "agent",
+      "purpose": "模型目录",
+      "query": "biz_id=ai_browser, ve, ut(utdId), uid, req_id, entry=quark_work_chat, uc_param_str",
+      "headers": "x-u-kps-wg, x-u-sign-wg, x-u-vcode, x-ai-ts, x-ai-sign",
+      "status": 200,
+      "evidence": "captures/models.json",
+      "evidenceLevel": "抓包实证"
+    },
+    {
+      "method": "POST",
+      "path": "/harness/chat/completions",
+      "origin": "agent",
+      "purpose": "聊天",
+      "bodyShape": "扁平 OpenAI 风格：model, messages, stream=true, stream_options, session_id, request_id, turn_id, client_ts；可选 max_tokens, temperature, top_p, tools, tool_choice, reasoning_effort",
+      "status": 200,
+      "evidence": "captures/chat-stream.json",
+      "evidenceLevel": "抓包实证"
+    },
+    {
+      "method": "POST",
+      "path": "/1/right/credit/usage",
+      "origin": "member",
+      "purpose": "额度与套餐",
+      "body": "wsg 密文，请求头 x-u-content-encoding: wg",
+      "status": 200,
+      "evidence": "captures/quota.json",
+      "evidenceLevel": "抓包实证"
+    },
+    {
+      "method": "POST",
+      "path": "/wsg_access",
+      "origin": "access",
+      "purpose": "登录票据换取账号信息与短信验证码",
+      "status": 200,
+      "evidenceLevel": "抓包实证"
+    },
+    {
+      "method": "GET",
+      "path": "/cas/ajax/getTokenForQrcodeLogin",
+      "origin": "login",
+      "purpose": "扫码登录 token",
+      "query": "client_id=533",
+      "status": 200,
+      "evidenceLevel": "抓包实证"
+    },
+    {
+      "method": "GET",
+      "path": "/cas/ajax/getServiceTicketByQrcodeToken",
+      "origin": "login",
+      "purpose": "扫码结果轮询",
+      "status": 200,
+      "evidenceLevel": "抓包实证"
+    },
+    {
+      "method": "POST",
+      "path": "/cas/custom/login/commit",
+      "origin": "login",
+      "purpose": "手机号 + 短信验证码登录",
+      "status": 200,
+      "evidenceLevel": "抓包实证"
+    },
+    {
+      "method": "POST",
+      "path": "/1/right/bill",
+      "origin": "member",
+      "purpose": "账单明细",
+      "status": 500,
+      "evidenceLevel": "未核实",
+      "note": "本轮请求体被拒（HTTP 500），未取得计费流水；模型 cost 字段单位因此不写入清单"
+    }
+  ],
+  "tools": {
+    "form": "原生 OpenAI tools；请求体带 tools / tool_choice / parallel_tool_calls，SSE 返回 delta.tool_calls",
+    "requestSource": "src/chat.mjs:148-156",
+    "eventSource": "src/harness.mjs:87-125",
+    "evidence": [
+      "captures/chat-tools.json",
+      "captures/chat-tools-plugin.json"
+    ],
+    "evidenceLevel": "抓包实证（2026-12-13 经插件 auth.loader fetch 复测）",
+    "serverEvents": "无。抓包没有 TOOL_CALL_* 或 tool_call 组件帧，endpoints 里没有服务端工具端点",
+    "quirks": [
+      "kimi-k2.7-code 拒绝 tool_choice=required（400），插件归一为 auto",
+      "MiniMax-M2.5 拒绝对象形式 tool_choice（400），忽略 none；插件把对象归一为 required，把 none 转为不发 tools",
+      "任何模型都不接受字符串函数名形式的 tool_choice",
+      "parameters 非对象与历史 arguments 非字符串都会 400，插件本地修复"
+    ]
+  },
+  "catalog": {
+    "rows": 8,
+    "uniqueTotal": 7,
+    "pagination": "无 total/count 字段，无分页参数；data.tiers 为空数组",
+    "duplicateIds": ["qwen3.8-flash"],
+    "duplicateNote": "第一行 name=默认、defaultModel=true；第三行 name=Qwen3.8-Flash。插件按 id 去重，显示名取非「默认」行",
+    "ids": [
+      "qwen3.8-flash",
+      "qwen3.8-max",
+      "deepseek-v4-pro",
+      "deepseek-v4.1-flash-1017",
+      "glm-5.3",
+      "kimi-k2.7-code",
+      "MiniMax-M2.5"
+    ],
+    "visionIds": ["qwen3.8-flash", "qwen3.8-max", "deepseek-v4.1-flash-1017", "kimi-k2.7-code"],
+    "toolcallIds": [
+      "qwen3.8-flash",
+      "qwen3.8-max",
+      "deepseek-v4-pro",
+      "deepseek-v4.1-flash-1017",
+      "glm-5.3",
+      "kimi-k2.7-code",
+      "MiniMax-M2.5"
+    ],
+    "hiddenIds": [],
+    "reconcile": "magpie models 中 kbot 条数 = 7；与上游去重后总数相等，无排除项",
+    "notes": [
+      "contextWindowList 多档取最大档（200K/500K/1M → 1M）",
+      "multimodal 字段不可作为视觉判据：deepseek-v4.1-flash 与 kimi-k2.7-code 标记 false，但实测能识别 64×64 纯红 PNG",
+      "glm-5.3 两次图片请求无文本输出，视觉标 false（未实测到可用结果）",
+      "cost 字段存在，但计费流水未取得，单位未核实，不写入 host cost；coefficient 全为空，无倍率"
+    ]
+  },
+  "quota": {
+    "windows": ["five_hours", "week"],
+    "unusedWindows": ["month"],
+    "unusedReason": "week.used 与 month.used 上游报同一值（captures/quota.json 均为 13.33），月度窗口与 7 天窗口分子相同、只差分母，卡片两行重复；5 小时与 7 天覆盖短长两个周期",
+    "fields": "limit, remaining, used, remaining_percentage, reset_at, available",
+    "planField": "member_name + member_type",
+    "evidence": "captures/quota.json",
+    "unitWord": "积分（protocol.md 第 6 节：计费单位是积分；接口没有 unit 字段）",
+    "card": {
+      "main": "5 小时额度（five_hours）与 7 天额度（week）并列，同单位同组",
+      "supplementary": "不写 aside：five_hours 耗尽后上游阻断请求，不能标附属窗口",
+      "pool": "两个窗口都写 pool: \"积分\"，宿主显示「积分 · 5 小时额度」与「积分 · 7 天额度」",
+      "balance": "limit 为 0 或缺失、remaining 有值时按 8.2 第 1 行给余额窗口 { balance, balanceText }；两个池都不存在时用顶层 current_credits 兜底",
+      "display": "画条窗口不给 display；上游 used 是已用数量，不是百分数，used 百分数由 amount/limit 算"
+    },
+    "reconcile": [
+      "顶层 current_credits 与 month.remaining 相等（capture：1986.67），不另出积分窗口，避免同一份额度重复显示",
+      "limit === 0 且 remaining > 0 时判为余额，不判为「无可用额度」",
+      "amount 无法从 remaining 或 used 得出时显示「未提供额度数据」，不写 0"
+    ]
+  },
+  "login": {
+    "urlChecked": "https://kbot.quark.cn/work",
+    "status": 200,
+    "method": "本机登录页（扫码 + 手机号短信），登录态落在插件进程",
+    "localImport": "夸克浏览器 Default/Local Extension Settings；本机当前未安装客户端，导入未实测"
+  }
+}

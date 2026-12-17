@@ -1,0 +1,56 @@
+[
+  {
+    "id": "e3204102-e971-4720-a288-20903527a5c1",
+    "object": "ModelRequestProxy",
+    "created": 1796796559,
+    "model": "deepseek-v4-pro",
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "role": "assistant"
+        },
+        "finish_reason": "null"
+      }
+    ],
+    "turn_id": "e3204102-e971-4720-a288-20903527a5c1"
+  },
+  {
+    "id": "chatcmpl-7e93a830-fd5d-910d-abcb-e28aa9e02397",
+    "object": "ModelRequestProxy",
+    "created": 1796796559,
+    "model": "deepseek-v4-pro",
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": "9.9 大。"
+        },
+        "finish_reason": "null"
+      }
+    ],
+    "turn_id": "e3204102-e971-4720-a288-20903527a5c1"
+  },
+  {
+    "id": "chatcmpl-7e93a830-fd5d-910d-abcb-e28aa9e02397",
+    "object": "ModelRequestProxy",
+    "created": 1796796559,
+    "model": "deepseek-v4-pro",
+    "choices": [
+      {
+        "index": 0,
+        "delta": {},
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 227,
+      "completion_tokens": 6,
+      "total_tokens": 233,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    "turn_id": "e3204102-e971-4720-a288-20903527a5c1"
+  }
+]

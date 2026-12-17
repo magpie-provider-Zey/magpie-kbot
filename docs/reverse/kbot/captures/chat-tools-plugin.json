@@ -1,0 +1,340 @@
+{
+  "capturedAt": "2026-12-13T13:48:04.276Z",
+  "route": "plugin auth.loader fetch -> src/chat.mjs -> src/harness.mjs",
+  "model": "qwen3.8-flash",
+  "credits": {
+    "before": {
+      "current_credits": "1328.89",
+      "five_hours_remaining": "524.42",
+      "week_remaining": "1184.42"
+    },
+    "after": {
+      "current_credits": "1328.15",
+      "five_hours_remaining": "523.68",
+      "week_remaining": "1183.68"
+    }
+  },
+  "records": [
+    {
+      "probe": "catalog",
+      "toolcall": [
+        "qwen3.8-flash",
+        "qwen3.8-max",
+        "deepseek-v4-pro",
+        "deepseek-v4.1-flash-1017",
+        "glm-5.3",
+        "kimi-k2.7-code",
+        "MiniMax-M2.5"
+      ],
+      "total": 7
+    },
+    {
+      "probe": "text",
+      "model": "qwen3.8-flash",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "stop",
+      "content": "你好",
+      "tool_calls": null,
+      "usage": {
+        "prompt_tokens": 232,
+        "completion_tokens": 1,
+        "total_tokens": 233,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 232
+        }
+      },
+      "error": null,
+      "ms": 1065
+    },
+    {
+      "probe": "native-tools-nonstream",
+      "model": "qwen3.8-flash",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "tool_calls",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_b8e01b4a97b748bf9e129fef",
+          "type": "function",
+          "function": {
+            "name": "get_server_time",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 483,
+        "completion_tokens": 14,
+        "total_tokens": 497,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 483
+        }
+      },
+      "error": null,
+      "ms": 1033
+    },
+    {
+      "probe": "native-tools-stream",
+      "model": "qwen3.8-flash",
+      "stream": true,
+      "status": 200,
+      "finish_reason": "tool_calls",
+      "content": "",
+      "tool_call_deltas": [
+        [
+          {
+            "index": 0,
+            "id": "call_ba8a66092aab44e58e3f75a0",
+            "name": "get_server_time",
+            "arguments": ""
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "arguments": ""
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "arguments": "{}"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "arguments": ""
+          }
+        ]
+      ],
+      "usage": {
+        "prompt_tokens": 483,
+        "completion_tokens": 14,
+        "total_tokens": 497,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 483
+        }
+      },
+      "ms": 1006
+    },
+    {
+      "probe": "tool-result-roundtrip",
+      "model": "qwen3.8-flash",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "stop",
+      "content": "服务器当前时间是 **2026年12月13日 22:10:00**。",
+      "tool_calls": null,
+      "usage": {
+        "prompt_tokens": 534,
+        "completion_tokens": 25,
+        "total_tokens": 559,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 534
+        }
+      },
+      "error": null,
+      "ms": 984
+    },
+    {
+      "probe": "params-array-repaired",
+      "model": "qwen3.8-flash",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "tool_calls",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_20bf6ac1e7b44b10804593d9",
+          "type": "function",
+          "function": {
+            "name": "get_server_time",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 486,
+        "completion_tokens": 11,
+        "total_tokens": 497,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 486
+        }
+      },
+      "error": null,
+      "ms": 1014
+    },
+    {
+      "probe": "history-args-object-repaired",
+      "model": "qwen3.8-flash",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "stop",
+      "content": "服务器当前时间是 2026年12月13日 22:10:00。",
+      "tool_calls": null,
+      "usage": {
+        "prompt_tokens": 534,
+        "completion_tokens": 25,
+        "total_tokens": 559,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "text_tokens": 534
+        },
+        "completion_tokens_details": {
+          "text_tokens": 25
+        }
+      },
+      "error": null,
+      "ms": 1319
+    },
+    {
+      "probe": "kimi-required-normalized",
+      "model": "kimi-k2.7-code",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "tool_calls",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_7624c5d6c1a94f4589055377",
+          "type": "function",
+          "function": {
+            "name": "get_server_time",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 262,
+        "completion_tokens": 38,
+        "total_tokens": 300,
+        "prompt_tokens_details": {
+          "cached_tokens": 256,
+          "text_tokens": 262
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 25,
+          "text_tokens": 13
+        }
+      },
+      "error": null,
+      "ms": 1075
+    },
+    {
+      "probe": "kimi-object-choice",
+      "model": "kimi-k2.7-code",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "tool_calls",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_c9e0d5b33bee408da3c16787",
+          "type": "function",
+          "function": {
+            "name": "get_server_time",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 262,
+        "completion_tokens": 32,
+        "total_tokens": 294,
+        "prompt_tokens_details": {
+          "cached_tokens": 256,
+          "text_tokens": 262
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 19,
+          "text_tokens": 13
+        }
+      },
+      "error": null,
+      "ms": 1078
+    },
+    {
+      "probe": "minimax-none-drops-tools",
+      "model": "MiniMax-M2.5",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "stop",
+      "content": "<minimax:tool_call>\n<invoke name=\"get_server_time\">\n</invoke>\n</minimax:tool_cal",
+      "tool_calls": null,
+      "usage": {
+        "prompt_tokens": 229,
+        "completion_tokens": 44,
+        "total_tokens": 273,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 25
+        }
+      },
+      "error": null,
+      "ms": 2045
+    },
+    {
+      "probe": "minimax-object-to-required",
+      "model": "MiniMax-M2.5",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "tool_calls",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "call_01ecc2e421b84846afd2a16a",
+          "type": "function",
+          "function": {
+            "name": "get_server_time",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 362,
+        "completion_tokens": 43,
+        "total_tokens": 405,
+        "prompt_tokens_details": {
+          "cached_tokens": 256
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 24
+        }
+      },
+      "error": null,
+      "ms": 1773
+    },
+    {
+      "probe": "minimax-roundtrip",
+      "model": "MiniMax-M2.5",
+      "stream": false,
+      "status": 200,
+      "finish_reason": "stop",
+      "content": "现在服务器时间是 **2026年12月13日 22:10:00**。",
+      "tool_calls": null,
+      "usage": {
+        "prompt_tokens": 404,
+        "completion_tokens": 72,
+        "total_tokens": 476,
+        "prompt_tokens_details": {
+          "cached_tokens": 384
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 48
+        }
+      },
+      "error": null,
+      "ms": 2698
+    }
+  ]
+}

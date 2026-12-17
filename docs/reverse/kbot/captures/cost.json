@@ -1,0 +1,125 @@
+{
+  "measuredAt": "2026-12-09",
+  "account": "免费用户",
+  "method": "每个模型两次请求（约 231 与约 1318 prompt tokens，输出 ≤34 tokens），前后读 /1/right/credit/usage 的 current_credits 求差；余额精度 0.01 积分",
+  "table": [
+    {
+      "model": "qwen3.8-flash",
+      "catalogCostInput": 0.8,
+      "measuredCreditsPerMTokIn": 83,
+      "ratio": 103.8,
+      "points": [
+        [
+          231,
+          0.02
+        ],
+        [
+          1318,
+          0.11
+        ]
+      ]
+    },
+    {
+      "model": "qwen3.8-max",
+      "catalogCostInput": 12,
+      "measuredCreditsPerMTokIn": 819,
+      "ratio": 68.3,
+      "points": [
+        [
+          231,
+          0.19
+        ],
+        [
+          1318,
+          1.08
+        ]
+      ]
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "catalogCostInput": 12,
+      "measuredCreditsPerMTokIn": 1197,
+      "ratio": 99.8,
+      "points": [
+        [
+          215,
+          0.26
+        ],
+        [
+          1301,
+          1.56
+        ]
+      ]
+    },
+    {
+      "model": "deepseek-v4.1-flash-1017",
+      "catalogCostInput": 12,
+      "measuredCreditsPerMTokIn": 74,
+      "ratio": 6.2,
+      "points": [
+        [
+          216,
+          0.02
+        ],
+        [
+          1302,
+          0.1
+        ]
+      ]
+    },
+    {
+      "model": "glm-5.3",
+      "catalogCostInput": 8,
+      "measuredCreditsPerMTokIn": 1600,
+      "ratio": 200,
+      "points": [
+        [
+          230,
+          0.55
+        ],
+        [
+          1436,
+          2.48
+        ]
+      ]
+    },
+    {
+      "model": "kimi-k2.7-code",
+      "catalogCostInput": 6.5,
+      "measuredCreditsPerMTokIn": 644,
+      "ratio": 99.1,
+      "points": [
+        [
+          215,
+          0.23
+        ],
+        [
+          1302,
+          0.93
+        ]
+      ]
+    },
+    {
+      "model": "MiniMax-M2.5",
+      "catalogCostInput": 2.1,
+      "measuredCreditsPerMTokIn": 203,
+      "ratio": 96.7,
+      "points": [
+        [
+          217,
+          0.07
+        ],
+        [
+          1303,
+          0.29
+        ]
+      ]
+    }
+  ],
+  "fields": {
+    "bill": "POST https://browser-agent-api.quark.cn/1/right/bill  body {need_daily,utdid} → {balance,right_type:\"credits\",can_chat,today_consumed,today_gifted}",
+    "detail": "POST /1/right/detail → {balance,total_granted,total_consumed}",
+    "usage": "POST https://agent-member.quark.cn/1/right/credit/usage (wsg) → current_credits/monthly_credits/five_hours/week/month"
+  },
+  "conclusion": "上游没有倍率字段：/harness/models 的 coefficient 全为空字符串，客户端只在 coefficient 可解析时显示「消耗速度 X 倍率」（chunks/4968.js）。计费单位是积分，按 token 扣。1 积分=¥0.01 在 4 个模型上与 catalog cost 一致（ratio≈100）：qwen3.8-flash 103.5、deepseek-v4-pro 99.8、kimi 99.1、MiniMax 96.5。qwen3.8-max(68.2)、glm-5.3(200)、deepseek-v4.1-flash(6.1) 与列表价不一致，按实测积分计。"
+}

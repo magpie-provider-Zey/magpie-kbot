@@ -1,0 +1,37 @@
+{
+  "measuredAt": "2026-12-09",
+  "model": "glm-5.3",
+  "dataUri": {
+    "request": "content=[{type:\"text\",text:\"这张图是什么颜色？只回答颜色词。\"},{type:\"image_url\",image_url:{url:\"data:image/png;base64,<64x64 red png>\"}}], max_tokens=2000/3000/8000",
+    "result": "HTTP 200 text/event-stream，只有 role 帧，无 content/reasoning/finish_reason/usage，收到 [DONE]",
+    "attempts": [
+      "64x64 max_tokens=3000",
+      "16x16 max_tokens=3000",
+      "64x64 max_tokens=8000 reasoning_effort=low",
+      "64x64 max_tokens=2000"
+    ]
+  },
+  "remoteUrl": {
+    "request": "image_url.url=https://image.uc.cn/.../Property+1=千问.png, max_tokens=2000",
+    "errorFrame": {
+      "error_code_debug": "bailian_com.openai.errors.BadRequestException: 400: <400> InternalError.Algo.InvalidParameter: The current m",
+      "trace_id": "213e023917967977380967432e0fdb",
+      "code": "LLM_BAD_REQUEST",
+      "http_code": 400,
+      "display": {
+        "style": "bubble",
+        "retryable": false,
+        "action": "none"
+      },
+      "error_code": "LLM_BAD_REQUEST",
+      "message": "模型暂时无法处理当前内容，请调整输入后重试",
+      "type": "LLM_BAD_REQUEST",
+      "turn_id": "dad0b625-ac4b-4765-8016-999bf555ccdd"
+    }
+  },
+  "anthropicShape": {
+    "request": "content=[{type:\"text\"},{type:\"image\",source:{type:\"base64\",media_type:\"image/png\",data}}]",
+    "result": "HTTP 200，finish=stop，usage.prompt_tokens=235，completion_tokens=164（reasoning 146），回答「我没有看到您上传的图片」"
+  },
+  "conclusion": "glm-5.3 不接受图片输入：data URI 静默零输出，远程 URL 返回 LLM_BAD_REQUEST/InternalError.Algo.InvalidParameter，Anthropic 形状图片未被投递。capabilities.input.image=false。"
+}

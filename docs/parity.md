@@ -1,0 +1,46 @@
+# kbot 原生行为对齐
+
+结论只有四值：已对齐 / 不适用 / 宿主限制 / 未对齐。证据见 `docs/reverse/kbot/protocol.md`。
+
+| 维度 | 上游行为 | 插件行为 | 结论 |
+|---|---|---|---|
+| 会话生命周期 | 一轮对话复用一个 `session_id`，`request_id`/`turn_id` 每轮一个 | 每轮新建全部三个 id | 宿主限制：宿主不传会话 id |
+| 流式中发消息 | steer / queue 由客户端管 | 只跟随宿主取消信号，取消即断上游 | 不适用 |
+| 会话标题 | 客户端自己生成 | 插件不管标题 | 不适用 |
+| 历史与上下文 | 客户端发全文，服务端自行裁剪 | 原样转发宿主 `messages` | 已对齐 |
+| 附件 | 图片走 `image_url`；文件由客户端上传 | 图片原样转发；文件按宿主拍平规则处理 | 宿主限制：宿主不传文件内容 |
+| thinking | `delta.reasoning_content` 流式输出 | 原样转发 `reasoning_content` | 已对齐 |
+| 模型目录 | 8 行、7 个 id，含多档上下文、推理档位、列表价 | 运行时拉取，多档取最大，去重后 7 条；工具调用按实测名单 7 个为 true | 已对齐 |
+| 额度 | 三窗口均给 limit/remaining/used；`five_hours` 耗尽后上游阻断请求（`docs/reverse/kbot/protocol.md` §6） | 只用 `five_hours` 与 `week` 两池：上游把 `week.used` 与 `month.used` 报成同一值（`captures/quota.json` 均为 `13.33`），月度窗口与 7 天窗口分子重复、只差分母，卡片上两行容易被读成算错，因此去掉月度窗口；5 小时与 7 天已覆盖短长两个周期。按 8.2 判定表逐池判：有总量画条（`used > 0` 才给 `marker`）；无总量有剩余给余额窗口（`balance` + 纯数字 `balanceText`）；总量 0 / 负值 / 字段缺失给文字窗口。两个窗口同单位，都不写 `pool`：宿主把 `pool` 当作共用一份额度的模型组，会给它画组标签「积分」并重排整个账号的窗口。不写 `aside`（8.4 第 9 条：窗口耗尽会阻断请求，不能标附属）；两池都不存在时用 `current_credits` 兜底成余额窗口 | 已对齐 |
+| 错误与重试 | `NEED_LOGIN` / 限流 / 额度 / 参数错误；非 2xx 原状态原对象 | 非 2xx 原状态码、正文、content-type、Retry-After 透传；401 有登录证据才 expired、裸 401 不写头、402 kept、403/404/429/5xx 不改写；200 业务错误按语义转码并用上游原文；流式首帧预读（`docs/protocol.md`） | 已对齐 |
+| 会话管理 | 新建、改名、删除在客户端 | 插件不实现 | 不适用 |
+| 未用到的网关方法 | 无其他 chat 入口；`/1/right/bill` 存在 | 未接入，原因见 protocol 第 8 节 | 不适用 |
+
+## 性能与请求审计
+
+| 请求 | 用途 | 是否被使用 | 处置 |
+|---|---|---|---|
+| `GET /harness/models` | 目录与路由 | 是 | 按账号缓存 300 秒、上限 64 个账号，并发合并为一次 |
+| `POST /harness/chat/completions` | 聊天 | 是 | 每轮一次，无预热请求 |
+| `POST /1/right/credit/usage` | 额度卡片与套餐 | 是 | 缓存 60 秒、上限 64 个账号，并发合并为一次 |
+| `POST /wsg_access` | 登录换票据 | 登录/导入时用 | 保持按需 |
+| 首 token 前的本地开销 | 签名 + 目录缓存命中 + 建 Request | 是 | 目录命中后本地开销低于 5 毫秒（`node --test` 中目录缓存用例） |
+
+并发基准（2026-12-16，假 load 30 ms）：20 路目录冷 miss 加载次数从 20 次降为 1 次（34→36 ms，耗时受单次假延迟与调度影响）；10 路额度冷 miss 上游调用从 10 次降为 1 次（49 ms）。缓存均加上限 64，避免账号增长时无限累积。
+
+## 已知限制
+
+- 模型 `cost` 与 `rate` 不写：上游只给积分计费与人民币列表价，没有倍率字段；host 要求美元/1M。实测积分表见 `docs/reverse/kbot/protocol.md` 第 6 节。
+- glm-5.3 不接受图片：data URI 静默零输出，远程 URL 返回 `LLM_BAD_REQUEST`。`input.image` 写 false。
+- 工具调用走原生形态：7 个模型实测通过；`kimi-k2.7-code` 的 `required` 归一为 `auto`，`MiniMax-M2.5` 的对象形式归一为 `required`。没有服务端 `tool_call` 事件，不做提示词模拟。
+- 本机导入路径在本机无客户端，未实测。
+- 上游只接受 `stream: true`；非流式请求由插件聚合后返回。
+- 输出上限：`qwen3.8-max` 按实测写 65536（128K 被 20 分钟单流上限截断）。`glm-5.3` / `deepseek-v4-pro` 实测到 32768，更高档因 5 小时额度耗尽未测，声明值见 protocol 第 7 节。
+
+## 生图能力（2026-12-09 核查）
+
+结论：无生图能力。
+
+- 全量接口清单 `docs/reverse/kbot/endpoints.json` 只有 `GET /harness/models` 与 `POST /harness/chat/completions`（加额度、登录、账单），没有 image / draw / images 路由。
+- 模型目录 7 条（去重后），全部文本；`images/generations` 不在 harness 路由内。
+- 请求头需要 `x-u-sign-wg` / `x-ai-sign` 签名，未签名的图片路径即使存在也拿不到 200；清单里没有可签名的图片端点。

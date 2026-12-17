@@ -1,0 +1,108 @@
+{
+  "measuredAt": "2026-12-09",
+  "task": "要求按序输出 def fK(): return K 的 Python 文件（或逐行整数），读取 usage.completion_tokens 与 finish_reason",
+  "rows": [
+    {
+      "model": "qwen3.8-flash",
+      "declared": 128000,
+      "tested": 128000,
+      "completion": 128000,
+      "finish": "length",
+      "wallMs": 881054,
+      "conclusion": "达标"
+    },
+    {
+      "model": "qwen3.8-max",
+      "declared": 128000,
+      "tested": 32768,
+      "completion": 32768,
+      "finish": "length",
+      "wallMs": 571093,
+      "conclusion": "32K 达标"
+    },
+    {
+      "model": "qwen3.8-max",
+      "declared": 128000,
+      "tested": 65536,
+      "completion": 65536,
+      "finish": "length",
+      "wallMs": 1122952,
+      "conclusion": "64K 达标"
+    },
+    {
+      "model": "qwen3.8-max",
+      "declared": 128000,
+      "tested": 128000,
+      "completion": null,
+      "finish": null,
+      "wallMs": 1200221,
+      "conclusion": "128K 在 1200 秒被上游断开，无 usage/finish_reason；按 57 tok/s 推算 128K 需约 37 分钟，超过单流 20 分钟上限"
+    },
+    {
+      "model": "glm-5.3",
+      "declared": 131072,
+      "tested": 32768,
+      "completion": 32768,
+      "finish": "length",
+      "wallMs": 228612,
+      "conclusion": "32K 达标"
+    },
+    {
+      "model": "glm-5.3",
+      "declared": 131072,
+      "tested": 131072,
+      "completion": 1150,
+      "finish": "stop",
+      "wallMs": 17308,
+      "conclusion": "模型自行停止（回答「一次回复无法完成…分批」），未触及截断"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "declared": 384000,
+      "tested": 32768,
+      "completion": 32768,
+      "finish": "length",
+      "wallMs": 547089,
+      "conclusion": "32K 达标"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "declared": 384000,
+      "tested": 384000,
+      "completion": 71,
+      "finish": "stop",
+      "wallMs": 4118,
+      "conclusion": "模型拒绝任务（「生成 48000 个函数不实际」），未触及截断"
+    },
+    {
+      "model": "kimi-k2.7-code",
+      "declared": 16384,
+      "tested": 16384,
+      "completion": 16383,
+      "finish": "length",
+      "wallMs": 113144,
+      "conclusion": "达标"
+    },
+    {
+      "model": "MiniMax-M2.5",
+      "declared": 32768,
+      "tested": 32768,
+      "completion": 32770,
+      "finish": "length",
+      "wallMs": 312734,
+      "conclusion": "达标"
+    }
+  ],
+  "blocked": {
+    "reason": "5 小时窗口额度用尽",
+    "fiveHours": {
+      "limit": 540,
+      "remaining": 0,
+      "used": 641.84,
+      "resetAt": "2026-12-09T11:06:33.051Z"
+    },
+    "upstreamMessage": "当前使用额度已达到上限，在额度恢复后，发送“继续”即可接着完成当前任务。[(membership_card)]",
+    "note": "glm-5.3 65536/131072 与 deepseek-v4-pro 65536 的探针因此没有执行"
+  },
+  "conclusion": "qwen3.8-flash 128000、qwen3.8-max 65536、glm-5.3 32768、deepseek-v4-pro 32768、kimi-k2.7-code 16384、MiniMax-M2.5 32768 实测达标。qwen3.8-max 的 128000 被 20 分钟单流上限截断，故 limit.output 取 65536。glm-5.3 与 deepseek-v4-pro 的更高档位未测：5 小时额度 0/540，重置时间见 blocked。"
+}
