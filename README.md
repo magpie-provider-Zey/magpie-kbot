@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icon.png" width="112" alt="夸克 Kbot">
+
 # 夸克 Kbot for magpie
 
 ### 夸克 Kbot 进 magpie：纯 HTTP 运行，扫码或本机导入登录，7 个模型带推理与工具调用。
