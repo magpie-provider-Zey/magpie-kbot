@@ -1,35 +1,39 @@
-# magpie-kbot
+<div align="center">
 
-把夸克 Kbot 接入 magpie，运行期纯 HTTP。provider id 为 `kbot`，当前本地版本为 0.3.12 的打磨副本。
+# 夸克 Kbot for magpie
 
-> 上游仓库 `github.com/baijiu666/magpie-kbot` 在 2026-12-17 返回 404，本插件在本机冻结维护；下面的安装命令仅作历史记录，当前请使用补丁集 `plugin-patches/magpie-kbot` 重放。
+### 夸克 Kbot 进 magpie：纯 HTTP 运行，扫码或本机导入登录，7 个模型带推理与工具调用。
 
-## 安装
+[![version](https://img.shields.io/badge/version-0.3.12-111111)](CHANGELOG.md)
+[![models](https://img.shields.io/badge/models-7-6ea8fe)](#模型目录)
+[![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
+[![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-```bash
-magpie plugin add github:baijiu666/magpie-kbot
-```
+<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>baijiu666/magpie-kbot</code> 0.3.12（上游 2026-12-17 起 404） · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
-插件被更新/重装冲掉后，在 PowerShell 7 下用本地补丁集重放：
+</div>
 
-```powershell
-& E:\Claude\.code\run.ps1 -Script E:\Claude\.code\magpie-runtime\plugin-patches\magpie-kbot\reapply.ps1 -ArgumentsJson '["-DryRun"]'
-& E:\Claude\.code\run.ps1 -Script E:\Claude\.code\magpie-runtime\plugin-patches\magpie-kbot\reapply.ps1
-```
+---
 
-## 能力
+> 非官方插件，与夸克 / Kbot 没有隶属或合作关系。
+> 私人仓库，请勿外传或公开分发。
 
-- 聊天流式/非流式、工具调用、`reasoning_content` 与 `reasoning` 双写。
-- 模型目录运行时拉取；目录缓存 300 秒，失败时保留 last-good 快照短时兜底（300 秒），冷启动失败才报错。
-- 5 小时与 7 天额度窗口、套餐名；额度缓存 60 秒。
-- 浏览器登录（本地扫码/手机号短信页）、从本机导入、导出账号。
-- 聊天流首包 60 秒、空闲 120 秒超时；429/403 风控按账号冷却与指数退避。
-- 403 错误按风控/内容过滤/权限分类并给中文 hint；错误文本统一脱敏。
-- 响应 `model` 只重写请求等价回声与已知假标签，未知上游值原样透传，保留真实换模型证据。
+把 [magpie](https://usemagpie.ai) 接到夸克 Kbot。provider id 为 `kbot`，运行期纯 HTTP，无外部依赖。
+
+## 通道
+
+- 入口：`https://browser-agent-api.quark.cn/v1`；会员/额度 `https://agent-member.quark.cn`；登录 `https://uop.quark.cn`；客户端版本 `7.6.0.1089`。
+- 请求签名：每个请求带签名，WSG 加解密与票据换取在 `src/signer.mjs`、`src/wsg.mjs`、`src/uop.mjs`。
+- 聊天：流式 / 非流式都支持；上游只接受 `stream: true`，非流式请求由插件聚合后返回。支持工具调用，`reasoning_content` 与 `reasoning` 双写。
+- 模型目录：运行时拉取 `GET /harness/models`；缓存 300 秒，失败时保留 last-good 快照 300 秒，冷启动失败才报错。
+- 超时：聊天流首包 60 秒、空闲 120 秒。
+- 限流与风控：429 / 403 按账号冷却与指数退避；403 细分为风控、内容过滤、权限三类并给出中文 hint；错误文本统一脱敏。
+- 响应 `model` 只重写本次请求的等价回声与已知假标签，未知上游值原样透传，保留真实换模型的证据。
+- 多账号：`maxConcurrency` 为 16（上游实测 1–16 路成功、24 路排队）。
 
 ## 模型目录
 
-目录由上游 `GET /harness/models` 运行时拉取；同 id 重复行聚合（上下文/输出取最大、推理档位并集、名称取首个非占位）。能力按家族匹配，新增日期后缀自动继承。
+目录由 `GET /harness/models` 运行时拉取：同 id 的重复行会聚合（上下文 / 输出取最大、推理档位取并集、名称取首个非占位值）。能力按模型家族匹配，新增日期后缀自动继承。
 
 | 模型 id | 显示名 | 上下文 | 输出上限 | 能力与特例 |
 |---|---|---:|---:|---|
@@ -42,62 +46,75 @@ magpie plugin add github:baijiu666/magpie-kbot
 | `MiniMax-M2.5` | MiniMax-M2.5 | 196,608 | 32,768 | 工具；对象形式 `tool_choice` 归一为 `required` |
 
 - 模型家族规则、能力、输出上限、`tool_choice` 特例、别名表（`MODEL_ALIASES`）与不可用名单（`UNAVAILABLE_MODEL_IDS`）集中在 `src/models.mjs`，`chat.mjs` 不重复定义。
-- 未知模型 id 与目录 `disabled: true` 的模型原样交上游判定；默认别名与不可用名单为空。
-- 响应 `model` 回显规则见 `docs/protocol.md`。
+- 未知模型 id 与目录里 `disabled: true` 的模型原样交上游判定；默认别名与不可用名单为空。
 
-## 文件对照
+## 登录与续期
 
-| 路径 | 职责 |
-|---|---|
-| `index.mjs` | 插件入口：config/auth/provider 钩子、账号缓存、目录与额度缓存、续期锁、请求门控接入 |
-| `src/chat.mjs` | 请求归一（消息/工具/tool_choice）、响应 `model` 回显、流式/非流式转发、冷却门控 |
-| `src/harness.mjs` | 签名请求、目录/额度读取、聊天流解析、首包/空闲超时、错误分类与中文 hint |
-| `src/models.mjs` | 模型家族单源规则、目录归一、别名/不可用名单、回显解析、目录缓存与 last-good |
-| `src/protocol.mjs` | SSE 帧与错误响应编码、`reasoning` 双写、错误消息脱敏 |
-| `src/redact.mjs` | 错误文本与响应头凭据脱敏 |
-| `src/request-gate.mjs` | 按账号最小间隔节流、429 冷却、403 风控指数退避 |
-| `src/refresh-lock.mjs` | 续期/本机重读的 single-flight 与短时回放锁 |
-| `src/quota.mjs` | 5 小时/7 天额度窗口与套餐名映射 |
-| `src/account.mjs` | 从本机夸克浏览器扩展日志读取账号 |
-| `src/login-page.mjs` | 本地登录页（扫码/短信）、定时器与端口生命周期、超时 |
-| `src/uop.mjs` | 登录票据换取与短信入口 |
-| `src/signer.mjs` / `src/wsg.mjs` | 请求签名与 WSG 加解密 |
-| `src/config.mjs` / `src/manifest.mjs` | 路径常量与清单读取 |
-| `src/export-accounts.mjs` | 导出账号卡片动作 |
-| `src/browser-runtime.mjs` | 本机浏览器目录探测与登录页打开（保留历史实现） |
-| `scripts/check.mjs` | 工程门禁与逆向产物对账 |
-| `scripts/doctor.mjs` | 只读健康检查（不联网、不输出凭据） |
-| `scripts/probe-live.mjs` | 经 3426 的只读 `GET /v1/models` 探活说明，默认不联网 |
-| `tests/` | `node --test` 单元、契约、属性与工程测试 |
-| `docs/protocol.md` / `docs/parity.md` | 行为契约、错误/超时/冷却/续期说明与 11 维对齐 |
-| `docs/reverse/kbot/` | 逆向协议、端点与脱敏抓包 |
+- **浏览器登录**：插件起本地登录页（扫码 / 手机号短信页），带定时器与端口生命周期、超时处理。
+- **从本机导入**：读取本机夸克浏览器扩展日志里的账号（`src/account.mjs`）。
+- **导出账号**：账号卡片的导出动作在 `src/export-accounts.mjs`。
+- 续期：浏览器登录的账号不自动续期（登录结果 `refresh: ""`、`expires: 0`，上游未验证存在可用的票据续期接口），登录失效返回 401 + `X-Magpie-Sign-In: expired`，由宿主提示重登；从本机导入的账号续期是重读本机扩展日志（凭据带 `userDataDir` 时），不发网络请求，并用 single-flight 锁防并发重读。
 
-## 命令
+## 额度
+
+- 5 小时与 7 天额度窗口，带套餐名；额度缓存 60 秒。
+- 上游的月度窗口与 7 天窗口数值重复，所以不显示月度窗口。
+- 没有签到、奖励、邀请或后台自动任务，插件不会在后台发请求。
+
+## 安装与测试
 
 ```bash
-node --test                      # 全部测试
-node scripts/check.mjs .         # 工程门禁与目录对账
-node scripts/doctor.mjs .        # 只读健康检查（账号库只计数，不打印凭据）
-node scripts/probe-live.mjs      # 只打印探活计划，不发请求
-node scripts/probe-live.mjs --run  # 经 3426 发 GET /v1/models（只读，人工触发）
+magpie plugin add github:magpie-provider-Zey/magpie-kbot
 ```
 
-`npm test`、`npm run check`、`npm run doctor`、`npm run probe` 对应以上入口。`probe-live.mjs --run` 不进入测试或 CI，不调用 3425，不发送聊天请求。
+仓库是私有的，本机 git 需要具备对应 GitHub 授权，例如先执行 `gh auth login`。
+
+```bash
+node --test                         # 全部测试
+node scripts/check.mjs .            # 工程门禁与目录对账
+node scripts/doctor.mjs .           # 只读健康检查（账号库只计数，不打印凭据）
+node scripts/probe-live.mjs         # 只打印探活计划，不发请求
+node scripts/probe-live.mjs --run   # 经 3426 发 GET /v1/models（只读，人工触发）
+```
+
+`npm test`、`npm run check`、`npm run doctor`、`npm run probe` 对应以上入口。`probe-live.mjs --run` 不进入测试或 CI，不直连 3425，不发送聊天请求。
+
+## 目录结构
+
+```text
+index.mjs               插件入口：config/auth/provider 钩子、账号缓存、目录与额度缓存、续期锁
+src/chat.mjs            请求归一（消息/工具/tool_choice）、响应 model 回显、流式/非流式转发、冷却门控
+src/harness.mjs         签名请求、目录/额度读取、聊天流解析、首包/空闲超时、错误分类与中文 hint
+src/models.mjs          模型家族规则、目录归一、别名/不可用名单、回显解析、目录缓存与 last-good
+src/protocol.mjs        SSE 帧与错误响应编码、reasoning 双写、错误消息脱敏
+src/redact.mjs          错误文本与响应头凭据脱敏
+src/request-gate.mjs    按账号最小间隔节流、429 冷却、403 风控指数退避
+src/refresh-lock.mjs    续期/本机重读的 single-flight 与短时回放锁
+src/quota.mjs           5 小时/7 天额度窗口与套餐名映射
+src/account.mjs         从本机夸克浏览器扩展日志读取账号
+src/login-page.mjs      本地登录页（扫码/短信）、定时器与端口生命周期、超时
+src/uop.mjs             登录票据换取与短信入口
+src/signer.mjs / src/wsg.mjs  请求签名与 WSG 加解密
+src/export-accounts.mjs 导出账号卡片动作
+src/vendor/qrcode.js    登录页二维码
+scripts/                 check / doctor / probe-live
+docs/protocol.md         行为契约、错误/超时/冷却/续期说明
+docs/parity.md           11 维对齐
+docs/reverse/kbot/       逆向协议、端点与脱敏抓包
+tests/                   单元、契约、属性与工程测试
+```
 
 ## 已知限制
 
-- 上游仓库已 404，本地冻结在 0.3.12 基线 + 补丁集；无法向上游提交 PR。
-- 浏览器登录（扫码/短信）账号不自动续期：登录结果 `refresh: ""`、`expires: 0`，上游未验证存在可用的票据续期接口；登录失效返回 401 + `X-Magpie-Sign-In: expired`，由宿主提示重登。
-- 从本机导入账号的续期只重读本机扩展日志（凭据带 `userDataDir` 时），不发网络请求；本机导入路径在本机无客户端，未实测。
-- 两条登录路径的 utdId 表示不一致，上游接受哪种未验证。
-- 上游月度窗口与 7 天窗口数值重复，不显示月度窗口。
-- `glm-5.3` 不接受图片：data URI 静默零输出，远程 URL 返回 `LLM_BAD_REQUEST`。
-- 上游只接受 `stream: true`；非流式请求由插件聚合后返回。
+- 浏览器登录（扫码 / 短信）账号不自动续期：上游未验证存在可用的票据续期接口，失效后需要重新登录。
+- 从本机导入的账号续期只重读本机扩展日志，本机无客户端时这条路径未实测。
+- 两条登录路径的 utdId 表示不一致，上游接受哪一种未验证。
+- `glm-5.3` 不接受图片：data URI 会静默零输出，远程 URL 返回 `LLM_BAD_REQUEST`。
+- 上游只接受 `stream: true`；非流式请求由插件聚合。
 - 输出上限：`qwen3.8-max` 按实测写 65536；`glm-5.3` / `deepseek-v4-pro` 更高档因额度耗尽未测。
-- 插件没有签到、奖励、邀请或后台自动任务，不会在后台发请求。
-- `maxConcurrency` 为 16（上游实测 1–16 成功、24 路排队）。
 - 超时、冷却、`probe-live` 与续期锁只在假 fetch / 本地模拟下验证，未对真实上游做长时压测。
+- 上游仓库已 404，本仓库是本机冻结维护基线。
 
-## 许可
+## 许可与来源
 
-MIT。来源与修改声明见 `NOTICE.md`，细节见 `docs/protocol.md` 与 `CHANGELOG.md`。
+MIT，见 [LICENSE](LICENSE)。来源、参考项目与本地修改声明见 [NOTICE.md](NOTICE.md) 与 [PROVENANCE.md](PROVENANCE.md)，细节见 `docs/protocol.md` 与 [CHANGELOG.md](CHANGELOG.md)。
