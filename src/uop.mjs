@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { ACCESS_ORIGIN, BROWSER_USER_AGENT, CLIENT_ID, PATHS } from "./config.mjs"
+import { timeoutError } from "./harness.mjs"
 import { CLIENT_VERSION } from "./manifest.mjs"
+import { redactText } from "./redact.mjs"
 import { uopSign } from "./signer.mjs"
 import { wsgDecrypt, wsgEncrypt } from "./wsg.mjs"
+
+const ACCESS_TIMEOUT_MS = 15000
 
 export function newUtdId() {
   return `axT79${randomUUID().replace(/-/g, "").slice(0, 19)}`
@@ -46,13 +50,20 @@ export async function uopAccessRequest({ method, utdid, params = {} }) {
     ...params,
   }
   const signed = { ...base, sign: uopSign(base) }
-  const response = await fetch(`${ACCESS_ORIGIN}${PATHS.access}`, {
-    method: "POST",
-    headers: { "content-type": "text/plain", "user-agent": BROWSER_USER_AGENT },
-    body: wsgEncrypt(uopQuery(signed)),
-  })
-  const text = await response.text()
-  if (!text.startsWith("Nx")) throw new Error(text.slice(0, 200) || `WSG 通道返回 HTTP ${response.status}`)
+  let response
+  let text
+  try {
+    response = await fetch(`${ACCESS_ORIGIN}${PATHS.access}`, {
+      method: "POST",
+      headers: { "content-type": "text/plain", "user-agent": BROWSER_USER_AGENT },
+      body: wsgEncrypt(uopQuery(signed)),
+      signal: AbortSignal.timeout(ACCESS_TIMEOUT_MS),
+    })
+    text = await response.text()
+  } catch (error) {
+    throw timeoutError("登录换票请求", error)
+  }
+  if (!text.startsWith("Nx")) throw new Error(redactText(text.slice(0, 200) || `WSG 通道返回 HTTP ${response.status}`))
   try { return JSON.parse(wsgDecrypt(text.trim())) } catch { throw new Error("WSG 响应无法解析") }
 }
 
@@ -76,5 +87,5 @@ export async function basicInfoByTicket({ ticket, utdid }) {
     if (typeof data === "string" && data.startsWith("sta") && data !== current) { current = data; continue }
     break
   }
-  throw new Error(message || "票据未返回账号信息")
+  throw new Error(redactText(message) || "票据未返回账号信息")
 }

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 
 import { chatResponse, normalizeMessages, normalizeToolChoice, normalizeTools, sanitizeToolCalls, upstreamPayload } from "../src/chat.mjs"
 import { catalogEntryOf, entryForRequest } from "../src/models.mjs"
+import { createRequestGate } from "../src/request-gate.mjs"
 
 const capture = JSON.parse(readFileSync(new URL("../docs/reverse/kbot/captures/models.json", import.meta.url), "utf8"))
 
@@ -158,6 +159,21 @@ test("tool_choice 按模型归一：kimi 不用 required，MiniMax 不用对象�
   assert.equal(normalizeToolChoice(undefined, "qwen3.8-flash"), undefined)
 })
 
+test("tool_choice 特例按家族匹配：kimi 与 MiniMax 新后缀同样归一，近似名不误伤", () => {
+  for (const model of ["kimi-k2.7-code", "kimi-k2.7-code-next", "kimi-k2.7-code-1214"]) {
+    assert.equal(normalizeToolChoice("required", model), "auto", model)
+    assert.equal(normalizeToolChoice({ type: "required" }, model), "auto", model)
+  }
+  for (const model of ["MiniMax-M2.5", "MiniMax-M2.5-highspeed", "minimax-m2.5"]) {
+    assert.equal(normalizeToolChoice({ type: "function", function: { name: "get_server_time" } }, model), "required", model)
+  }
+  assert.equal(normalizeToolChoice("required", "kimi-k2.7-codex"), "required")
+  assert.deepEqual(
+    normalizeToolChoice({ type: "function", function: { name: "f" } }, "MiniMax-M2.50"),
+    { type: "function", function: { name: "f" } },
+  )
+})
+
 test("工具历史补稳定 id、arguments 转字符串、工具结果按顺序配对", () => {
   const messages = normalizeMessages([
     { role: "user", content: "几点了" },
@@ -291,6 +307,26 @@ test("上游无 usage 时非流式与流式都省略 usage 字段", async () => 
   for (const frame of frames) assert.equal("usage" in frame, false)
 })
 
+test("非流式累加 reasoning_content 并写入 message.reasoning_content，无值时省略", async () => {
+  const sse = [
+    'data: {"choices":[{"index":0,"delta":{"reasoning_content":"先想"},"finish_reason":"null"}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{"reasoning_content":"再想"},"finish_reason":"null"}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n",
+  ].join("")
+  const json = await withFakeUpstream(sse, async () => {
+    const response = await chatResponse({ account: { utdId: "u" }, body: { model: "glm-5.3", stream: false, messages: [{ role: "user", content: "hi" }] }, entry: { id: "glm-5.3" } })
+    return response.json()
+  })
+  assert.equal(json.choices[0].message.reasoning_content, "先想再想")
+  assert.equal(json.choices[0].message.content, "hi")
+  const plain = await withFakeUpstream('data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', async () => {
+    const response = await chatResponse({ account: { utdId: "u" }, body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] }, entry: { id: "m" } })
+    return response.json()
+  })
+  assert.equal("reasoning_content" in plain.choices[0].message, false)
+})
+
 test("流式首帧错误直接返回真实错误状态与上游原文，不当作 SSE 正文", async () => {
   const errorFrame = 'data: {"code":"LLM_BAD_REQUEST","http_code":400,"error_code":"LLM_BAD_REQUEST","message":"模型暂时无法处理当前内容，请调整输入后重试"}\n\n'
   await withFakeUpstream(errorFrame, async () => {
@@ -362,4 +398,312 @@ test("非 2xx 原状态、原对象、content-type 与 Retry-After 透传，401/
       assert.equal(response.headers.get("retry-after"), item.retryAfter ?? null)
     })
   }
+})
+
+test("响应 model 回显：未知上游值原样透传，请求等价回声改回宿主名（流式与非流式）", async () => {
+  const unknownSse = 'data: {"model":"other-real-model","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+  const unknownJson = await withFakeUpstream(unknownSse, async () => {
+    const response = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "kbot/qwen3.8-flash", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "qwen3.8-flash" },
+    })
+    return response.json()
+  })
+  assert.equal(unknownJson.model, "other-real-model")
+  const unknownStream = await withFakeUpstream(unknownSse, async () => {
+    const response = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "kbot/qwen3.8-flash", stream: true, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "qwen3.8-flash" },
+    })
+    return response.text()
+  })
+  for (const frame of sseFrames(unknownStream)) assert.equal(frame.model, "other-real-model")
+
+  const echoSse = 'data: {"model":"qwen3.8-flash","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+  const echoJson = await withFakeUpstream(echoSse, async () => {
+    const response = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "kbot/qwen3.8-flash", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "qwen3.8-flash" },
+    })
+    return response.json()
+  })
+  assert.equal(echoJson.model, "kbot/qwen3.8-flash")
+  const echoStream = await withFakeUpstream(echoSse, async () => {
+    const response = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "kbot/qwen3.8-flash", stream: true, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "qwen3.8-flash" },
+    })
+    return response.text()
+  })
+  for (const frame of sseFrames(echoStream)) assert.equal(frame.model, "kbot/qwen3.8-flash")
+
+  const noModelSse = 'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+  const noModel = await withFakeUpstream(noModelSse, async () => {
+    const response = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "kbot/qwen3.8-flash", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "qwen3.8-flash" },
+    })
+    return response.json()
+  })
+  assert.equal(noModel.model, "kbot/qwen3.8-flash")
+})
+
+test("reasoning_content 双写 reasoning（流式与非流式）", async () => {
+  const sse = [
+    'data: {"choices":[{"index":0,"delta":{"reasoning_content":"先想"},"finish_reason":"null"}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{"content":"答"},"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n",
+  ].join("")
+  const nonStream = await withFakeUpstream(sse, async () => {
+    const response = await chatResponse({ account: { utdId: "u" }, body: { model: "glm-5.3", stream: false, messages: [{ role: "user", content: "hi" }] }, entry: { id: "glm-5.3" } })
+    return response.json()
+  })
+  assert.equal(nonStream.choices[0].message.reasoning_content, "先想")
+  assert.equal(nonStream.choices[0].message.reasoning, "先想")
+  const streamText = await withFakeUpstream(sse, async () => {
+    const response = await chatResponse({ account: { utdId: "u" }, body: { model: "glm-5.3", stream: true, messages: [{ role: "user", content: "hi" }] }, entry: { id: "glm-5.3" } })
+    return response.text()
+  })
+  const frames = sseFrames(streamText)
+  assert.equal(frames[0].choices[0].delta.reasoning_content, "先想")
+  assert.equal(frames[0].choices[0].delta.reasoning, "先想")
+  assert.equal("reasoning" in frames[1].choices[0].delta, false)
+})
+
+test("流式首帧 403 按风控/内容过滤/权限分类并附中文 hint 与分类头", async () => {
+  const cases = [
+    { frame: 'data: {"errorCode":"RISK_BLOCK","message":"风控拦截"}\n\n', category: "risk_control", hint: /风控/ },
+    { frame: 'data: {"errorCode":"CONTENT_FILTER","message":"内容过滤拦截"}\n\n', category: "content_filter", hint: /内容过滤/ },
+    { frame: 'data: {"errorCode":"NO_PERMISSION","message":"permission denied"}\n\n', category: "permission", hint: /权限/ },
+  ]
+  for (const item of cases) {
+    await withFakeUpstream(item.frame, async () => {
+      const response = await chatResponse({ account: { utdId: "u" }, body: { model: "m", stream: true, messages: [{ role: "user", content: "hi" }] }, entry: { id: "m" } })
+      assert.equal(response.status, 403)
+      assert.equal(response.headers.get("x-magpie-error-category"), item.category)
+      assert.match(decodeURIComponent(response.headers.get("x-magpie-error-hint") || ""), item.hint)
+      const body = await response.json()
+      assert.match(body.error.hint, item.hint)
+      assert.ok(body.error.message.length > 0)
+    })
+  }
+})
+
+test("非 2xx 403 保留原正文并附分类与 hint 头，429 保留 Retry-After", async () => {
+  const body = '{"errorCode":"RISK_BLOCK","message":"风控拦截"}'
+  await withFakeFetch(async () => new Response(body, { status: 403, headers: { "content-type": "application/json" } }), async () => {
+    const response = await chatResponse({ account: { utdId: "u" }, body: { model: "m", stream: true, messages: [{ role: "user", content: "hi" }] }, entry: { id: "m" } })
+    assert.equal(response.status, 403)
+    assert.equal(await response.text(), body)
+    assert.equal(response.headers.get("x-magpie-error-category"), "risk_control")
+    assert.match(decodeURIComponent(response.headers.get("x-magpie-error-hint") || ""), /风控/)
+  })
+  const limited = '{"message":"too many requests"}'
+  await withFakeFetch(async () => new Response(limited, { status: 429, headers: { "content-type": "application/json", "retry-after": "9" } }), async () => {
+    const response = await chatResponse({ account: { utdId: "u" }, body: { model: "m", stream: true, messages: [{ role: "user", content: "hi" }] }, entry: { id: "m" } })
+    assert.equal(response.status, 429)
+    assert.equal(response.headers.get("retry-after"), "9")
+    assert.equal(response.headers.get("x-magpie-error-category"), "rate_limit")
+    assert.equal(await response.text(), limited)
+  })
+})
+
+test("流式后续帧 403 错误进 SSE 错误帧并带 hint", async () => {
+  const sse = [
+    'data: {"choices":[{"index":0,"delta":{"content":"你好"},"finish_reason":"null"}]}\n\n',
+    'data: {"errorCode":"RISK_BLOCK","message":"风控拦截"}\n\n',
+    "data: [DONE]\n\n",
+  ].join("")
+  const text = await withFakeUpstream(sse, async () => {
+    const response = await chatResponse({ account: { utdId: "u" }, body: { model: "m", stream: true, messages: [{ role: "user", content: "hi" }] }, entry: { id: "m" } })
+    return response.text()
+  })
+  assert.match(text, /"hint":"[^"]*风控[^"]*"/)
+})
+
+function gatedFetch(responses, calls) {
+  return async (url, init) => {
+    calls.push({ url: String(url), init })
+    const next = responses.shift()
+    if (typeof next === "function") return next(url, init)
+    return next()
+  }
+}
+
+test("429 冷却期内本地返回 429 + Retry-After 不发上游，冷却后恢复", async () => {
+  let now = 100000
+  const gate = createRequestGate({ now: () => now, sleep: async () => {} })
+  const calls = []
+  const okSse = 'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+  const responses = [
+    () => new Response('{"message":"too many requests"}', { status: 429, headers: { "content-type": "application/json", "retry-after": "9" } }),
+    () => new Response(okSse, { status: 200, headers: { "content-type": "text/event-stream" } }),
+  ]
+  await withFakeFetch(gatedFetch(responses, calls), async () => {
+    const first = await chatResponse({
+      account: { utdId: "acc-429" },
+      body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      gate,
+    })
+    assert.equal(first.status, 429)
+    assert.equal(first.headers.get("retry-after"), "9")
+    assert.equal(calls.length, 1)
+
+    const blocked = await chatResponse({
+      account: { utdId: "acc-429" },
+      body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      gate,
+    })
+    assert.equal(blocked.status, 429)
+    assert.equal(blocked.headers.get("retry-after"), "9")
+    assert.equal(blocked.headers.get("x-magpie-error-category"), "rate_limit")
+    assert.equal(calls.length, 1)
+    assert.match((await blocked.json()).error.message, /冷却中/)
+
+    now += 9001
+    const recovered = await chatResponse({
+      account: { utdId: "acc-429" },
+      body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      gate,
+    })
+    assert.equal(recovered.status, 200)
+    assert.equal(calls.length, 2)
+  })
+})
+
+test("403 风控进入冷却返回 503 + Retry-After；权限/内容过滤不冷却", async () => {
+  let now = 200000
+  const gate = createRequestGate({ now: () => now, sleep: async () => {} })
+  const calls = []
+  const okSse = 'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+  const responses = [
+    () => new Response('{"errorCode":"RISK_BLOCK","message":"风控拦截"}', { status: 403, headers: { "content-type": "application/json" } }),
+    () => new Response('{"message":"permission denied"}', { status: 403, headers: { "content-type": "application/json" } }),
+    () => new Response(okSse, { status: 200, headers: { "content-type": "text/event-stream" } }),
+  ]
+  await withFakeFetch(gatedFetch(responses, calls), async () => {
+    const first = await chatResponse({
+      account: { utdId: "acc-403" },
+      body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      gate,
+    })
+    assert.equal(first.status, 403)
+    assert.equal(first.headers.get("x-magpie-error-category"), "risk_control")
+
+    const blocked = await chatResponse({
+      account: { utdId: "acc-403" },
+      body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      gate,
+    })
+    assert.equal(blocked.status, 503)
+    assert.equal(blocked.headers.get("retry-after"), "30")
+    assert.equal(blocked.headers.get("x-magpie-error-category"), "risk_control")
+    assert.equal(calls.length, 1)
+
+    const other = await chatResponse({
+      account: { utdId: "acc-other" },
+      body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      gate,
+    })
+    assert.equal(other.status, 403)
+    assert.equal(other.headers.get("x-magpie-error-category"), "permission")
+    assert.equal(calls.length, 2)
+    assert.equal(gate.remaining("acc-other"), 0)
+
+    const permissionAgain = await chatResponse({
+      account: { utdId: "acc-other" },
+      body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      gate,
+    })
+    assert.equal(permissionAgain.status, 200)
+    assert.equal(calls.length, 3)
+  })
+})
+
+test("聊天流首包与空闲超时在 chatResponse 转 504", async () => {
+  await withFakeFetch(() => new Promise(() => {}), async () => {
+    const response = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "m", stream: true, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      firstByteTimeoutMs: 20,
+    })
+    assert.equal(response.status, 504)
+    assert.match((await response.json()).error.message, /首包超时/)
+  })
+  const encoder = new TextEncoder()
+  const stalled = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"null"}]}\n\n'))
+    },
+  })
+  await withFakeFetch(async () => new Response(stalled, { status: 200, headers: { "content-type": "text/event-stream" } }), async () => {
+    const response = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "m", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "m" },
+      firstByteTimeoutMs: 1000,
+      idleTimeoutMs: 20,
+    })
+    assert.equal(response.status, 504)
+    assert.match((await response.json()).error.message, /空闲超时/)
+  })
+})
+
+test("不可用名单命中时本地返回 404，不发上游；默认名单为空时未知模型仍交上游", async () => {
+  let calls = 0
+  await withFakeFetch(async () => {
+    calls += 1
+    return new Response('data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { status: 200, headers: { "content-type": "text/event-stream" } })
+  }, async () => {
+    const blocked = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "kbot/retired", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "retired" },
+      unavailable: ["retired"],
+    })
+    assert.equal(blocked.status, 404)
+    assert.equal(blocked.headers.get("x-magpie-error-category"), "model_unavailable")
+    assert.match((await blocked.json()).error.hint, /不可用/)
+    assert.equal(calls, 0)
+    const passed = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "kbot/retired", stream: false, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "retired" },
+    })
+    assert.equal(passed.status, 200)
+    assert.equal(calls, 1)
+  })
+})
+
+test("流式后续帧的上游 model 变化会更新响应 model 字段", async () => {
+  const sse = [
+    'data: {"model":"qwen3.8-flash","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"null"}]}\n\n',
+    'data: {"model":"other-real-model","choices":[{"index":0,"delta":{"content":"b"},"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n",
+  ].join("")
+  const text = await withFakeUpstream(sse, async () => {
+    const response = await chatResponse({
+      account: { utdId: "u" },
+      body: { model: "kbot/qwen3.8-flash", stream: true, messages: [{ role: "user", content: "hi" }] },
+      entry: { id: "qwen3.8-flash" },
+    })
+    return response.text()
+  })
+  const frames = sseFrames(text)
+  assert.equal(frames[0].model, "kbot/qwen3.8-flash")
+  assert.equal(frames[1].model, "other-real-model")
+  assert.equal(frames[2].model, "other-real-model")
 })

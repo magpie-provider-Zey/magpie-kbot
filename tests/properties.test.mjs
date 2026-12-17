@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 
 import { normalizeMessages, normalizeToolChoice, normalizeTools, sanitizeToolCalls, upstreamPayload } from "../src/chat.mjs"
-import { catalogEntryOf, normalizeCatalog } from "../src/models.mjs"
+import { MODEL_FAMILY_RULES, capabilitiesOfModel, catalogEntryOf, createCatalogCache, normalizeCatalog, servedModelFor, toolChoicePolicyOf } from "../src/models.mjs"
 import { quotaWindowsOf } from "../src/quota.mjs"
 
 const CASES = 500
@@ -44,30 +44,43 @@ test("不变量 1：聊天请求体始终扁平，request_id 等于 turn_id", ()
   }
 })
 
-test("不变量 2：目录条目 id 唯一，上下文取最大档", () => {
+test("不变量 2：目录条目 id 唯一，同 id 重复行上下文与输出取最大", () => {
   const random = randomGenerator(0x5e6f7a8b)
   for (let index = 0; index < CASES; index += 1) {
-    const rowCount = 1 + randomInt(random, 5)
-    const tiers = Array.from({ length: randomInt(random, 5) }, () => 1000 * (1 + randomInt(random, 2000)))
-    const base = 1000 * (1 + randomInt(random, 2000))
+    const familyCount = 1 + randomInt(random, 4)
     const rows = []
-    for (let row = 0; row < rowCount; row += 1) {
-      rows.push({
-        model: `model-${row}`,
-        name: row === 0 ? "默认" : `Model-${row}`,
-        show: random() > 0.1,
-        contextWindow: base,
-        contextWindowList: tiers.map((value) => ({ value })),
-        maxTokens: 1000 + randomInt(random, 9000),
-      })
+    const expected = new Map()
+    for (let family = 0; family < familyCount; family += 1) {
+      const rowCount = 1 + randomInt(random, 4)
+      const id = `model-${index}-${family}`
+      let context = 0
+      let output = 0
+      for (let row = 0; row < rowCount; row += 1) {
+        const tiers = Array.from({ length: randomInt(random, 5) }, () => 1000 * (1 + randomInt(random, 2000)))
+        const base = 1000 * (1 + randomInt(random, 2000))
+        const maxTokens = 1000 + randomInt(random, 9000)
+        context = Math.max(context, base, ...tiers)
+        output = Math.max(output, maxTokens)
+        rows.push({
+          model: id,
+          name: row === 0 ? "默认" : `Model-${family}-${row}`,
+          show: random() > 0.1,
+          contextWindow: base,
+          contextWindowList: tiers.map((value) => ({ value })),
+          maxTokens,
+        })
+      }
+      expected.set(id, { context, output })
     }
-    rows.push({ ...rows[0] })
     const entries = normalizeCatalog(rows)
     const ids = entries.map((entry) => entry.id)
     assert.equal(new Set(ids).size, ids.length)
+    assert.equal(entries.length, familyCount)
     for (const entry of entries) {
-      assert.equal(entry.limit.context, Math.max(base, ...tiers))
-      assert.ok(entry.limit.output >= 1000)
+      const want = expected.get(entry.id)
+      assert.ok(want)
+      assert.equal(entry.limit.context, want.context)
+      assert.equal(entry.limit.output, want.output)
     }
   }
 })
@@ -199,6 +212,78 @@ test("不变量 6：响应工具调用总数不超过有效调用数，参数总
       assert.equal(typeof call.function.arguments, "string")
       assert.ok(call.function.arguments.length > 0)
       assert.equal(call.type, "function")
+    }
+  }
+})
+
+test("不变量 7：家族能力与 tool_choice 特例只从 MODEL_FAMILY_RULES 派生", () => {
+  const random = randomGenerator(0x2c3d4e5f)
+  const suffixes = ["", "-1017", "-1214", "-next", "-highspeed", ".v2", "_beta", "-x", "x", "-", ".", "_"]
+  for (let index = 0; index < CASES; index += 1) {
+    const rule = MODEL_FAMILY_RULES[randomInt(random, MODEL_FAMILY_RULES.length)]
+    const base = rule.family === "minimax-m2.5" ? "MiniMax-M2.5" : rule.family
+    const suffix = suffixes[randomInt(random, suffixes.length)]
+    const id = `${base}${suffix}`
+    const matched = MODEL_FAMILY_RULES.find((item) => item.pattern.test(id)) ?? null
+    const capabilities = capabilitiesOfModel(id)
+    const entry = catalogEntryOf(id, [{ model: id, name: id, maxTokens: 1024 }])
+    assert.equal(entry.capabilities.input.image, capabilities.vision, id)
+    assert.equal(entry.capabilities.toolcall, capabilities.toolcall, id)
+    assert.equal(entry.capabilities.attachment, capabilities.vision, id)
+    const policy = toolChoicePolicyOf(id)
+    assert.equal(policy.noRequired, matched?.toolChoice?.noRequired === true, id)
+    assert.equal(policy.namedAsRequired, matched?.toolChoice?.namedAsRequired === true, id)
+    if (policy.noRequired) assert.notEqual(normalizeToolChoice("required", id), "required", id)
+    if (policy.namedAsRequired) {
+      assert.equal(normalizeToolChoice({ type: "function", function: { name: "f" } }, id), "required", id)
+    }
+    if (!matched) {
+      assert.equal(capabilities.toolcall, false, id)
+      assert.equal(capabilities.vision, false, id)
+    }
+  }
+})
+
+test("不变量 8：响应 model 只重写请求等价回声，未知值始终原样透传", () => {
+  const random = randomGenerator(0x4e5f6a7b)
+  for (let index = 0; index < CASES; index += 1) {
+    const entryId = `model-${randomInt(random, 50)}`
+    const hostModel = random() > 0.5 ? `kbot/${entryId}` : entryId
+    const unknown = `other-${randomInt(random, 100000)}`
+    assert.equal(servedModelFor(unknown, { hostModel, entryId }), unknown)
+    assert.equal(servedModelFor(entryId, { hostModel, entryId }), hostModel)
+    assert.equal(servedModelFor(hostModel, { hostModel, entryId }), hostModel)
+    assert.equal(servedModelFor("", { hostModel, entryId }), hostModel)
+    assert.equal(servedModelFor(undefined, { hostModel, entryId }), hostModel)
+  }
+})
+
+test("不变量 9：目录缓存失败只在 last-good 兜底窗口内返回旧值", async () => {
+  const random = randomGenerator(0x5a6b7c8d)
+  for (let index = 0; index < 100; index += 1) {
+    const ttl = 10 + randomInt(random, 100)
+    const stale = 10 + randomInt(random, 100)
+    let now = 1000
+    let fail = false
+    const cache = createCatalogCache({
+      load: async () => {
+        if (fail) throw new Error("down")
+        return [{ id: "m" }]
+      },
+      ttlMs: ttl,
+      staleTtlMs: stale,
+      now: () => now,
+    })
+    await cache.get("k")
+    const age = ttl + 1 + randomInt(random, stale + 20)
+    now += age
+    fail = true
+    if (age <= ttl + stale) {
+      const value = await cache.get("k")
+      assert.equal(value[0].id, "m")
+      assert.equal(value.stale, true)
+    } else {
+      await assert.rejects(() => cache.get("k"), /down/)
     }
   }
 })

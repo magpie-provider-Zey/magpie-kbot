@@ -2,6 +2,8 @@ import { createServer } from "node:http"
 import { readFileSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import { openBrowserWindow } from "./browser-runtime.mjs"
+import { timeoutError } from "./harness.mjs"
+import { redactText } from "./redact.mjs"
 import { newUtdId, uopAccessRequest } from "./uop.mjs"
 import { CLIENT_ID, PATHS, QR_ORIGIN } from "./config.mjs"
 import { LOGIN_ORIGIN } from "./manifest.mjs"
@@ -10,6 +12,7 @@ const QR_LIB = readFileSync(new URL("./vendor/qrcode.js", import.meta.url), "utf
 const BASE_URI = `${LOGIN_ORIGIN}${PATHS.casBase}`
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
 const UTDID = newUtdId()
+const LOGIN_TIMEOUT_MS = 15000
 
 function post(path, body) {
   return fetch(`${BASE_URI}${path}`, {
@@ -20,7 +23,8 @@ function post(path, body) {
       referer: `${BASE_URI}${PATHS.casLoginPage}`,
     },
     body: new URLSearchParams(body).toString(),
-  }).then((response) => response.json())
+    signal: AbortSignal.timeout(LOGIN_TIMEOUT_MS),
+  }).then((response) => response.json()).catch((error) => { throw timeoutError("登录请求", error) })
 }
 
 function sendLoginSms(phone) {
@@ -45,8 +49,17 @@ function commitLogin({ phone, smsCode }) {
 }
 
 async function qrToken() {
-  const response = await fetch(`${LOGIN_ORIGIN}${PATHS.qrToken}?client_id=${CLIENT_ID}`, { headers: { "user-agent": USER_AGENT } })
-  const json = await response.json()
+  let response
+  let json
+  try {
+    response = await fetch(`${LOGIN_ORIGIN}${PATHS.qrToken}?client_id=${CLIENT_ID}`, {
+      headers: { "user-agent": USER_AGENT },
+      signal: AbortSignal.timeout(LOGIN_TIMEOUT_MS),
+    })
+    json = await response.json()
+  } catch (error) {
+    throw timeoutError("获取二维码", error)
+  }
   const token = json?.data?.members?.token
   if (!token) throw new Error(json?.message || "获取二维码失败")
   const jar = (response.headers.getSetCookie?.() ?? []).map((item) => item.split(";")[0]).join("; ")
@@ -64,10 +77,11 @@ async function qrToken() {
 function qrPoll(token, jar) {
   return fetch(`${LOGIN_ORIGIN}${PATHS.qrTicket}?token=${encodeURIComponent(token)}&client_id=${CLIENT_ID}`, {
     headers: { "user-agent": USER_AGENT, cookie: jar },
-  }).then((response) => response.json())
+    signal: AbortSignal.timeout(LOGIN_TIMEOUT_MS),
+  }).then((response) => response.json()).catch((error) => { throw timeoutError("二维码状态查询", error) })
 }
 
-function pageHtml() {
+export function pageHtml() {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -139,10 +153,16 @@ const msg = document.getElementById("msg");
 const qrTip = document.getElementById("qr-tip");
 const sendBtn = document.getElementById("send");
 let qrToken = "";
+let qrTimer = null;
 let countdown = 0;
 
 function showMsg(text, ok) { msg.textContent = text || ""; msg.className = ok ? "msg ok" : "msg"; }
+function stopPoll() {
+  if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
+}
 function done(ticket) {
+  stopPoll();
+  qrToken = "";
   document.getElementById("form-area").style.display = "none";
   document.getElementById("done").style.display = "block";
   fetch("/api/ticket", { method: "POST", body: JSON.stringify({ ticket }) });
@@ -161,6 +181,7 @@ function renderQr(content) {
 }
 
 async function loadQr() {
+  stopPoll();
   const response = await fetch("/api/qr");
   const data = await response.json();
   if (!data.qr) { qrTip.textContent = data.error || "获取二维码失败"; return; }
@@ -171,7 +192,8 @@ async function loadQr() {
 }
 
 function pollQr() {
-  setInterval(async () => {
+  stopPoll();
+  qrTimer = setInterval(async () => {
     if (!qrToken) return;
     const response = await fetch("/api/qr/poll?token=" + encodeURIComponent(qrToken));
     const data = await response.json();
@@ -242,6 +264,11 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
+      jars.clear()
+      if (server) {
+        try { server.close() } catch {}
+        server.closeIdleConnections?.()
+      }
       if (error) reject(error)
       else resolve(value)
     }
@@ -259,7 +286,7 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
       if (url.pathname === "/api/qr") {
         qrToken()
           .then((data) => { jars.set(data.token, data.jar); reply(response, { token: data.token, qr: data.qr }) })
-          .catch((error) => reply(response, { error: String(error.message) }))
+          .catch((error) => reply(response, { error: redactText(String(error.message)) }))
         return
       }
       if (url.pathname === "/api/qr/poll") {
@@ -271,7 +298,7 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
             reply(response, { ticket, expired: status === 50004002 })
             if (ticket) finish(null, { serviceTicket: ticket })
           })
-          .catch((error) => reply(response, { error: String(error.message) }))
+          .catch((error) => reply(response, { error: redactText(String(error.message)) }))
         return
       }
       if (request.method === "POST") {
@@ -287,13 +314,13 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
               const message = String(json?.message ?? "")
               const ok = status === "20000" || status === "2000000"
               const note = /register/i.test(message) ? "该手机号未注册，已按注册流程发送验证码（可能稍慢）" : "验证码已发送"
-              reply(response, { ok, message: ok ? note : message || "获取验证码失败" })
+              reply(response, { ok, message: ok ? note : redactText(message) || "获取验证码失败" })
               return
             }
             if (url.pathname === "/api/sms/login") {
               const json = await commitLogin({ phone: payload.phone, smsCode: payload.smsCode })
               const ticket = typeof json?.data === "string" ? json.data : ""
-              reply(response, { ticket, message: ticket ? "" : json?.message || "登录失败" })
+              reply(response, { ticket, message: ticket ? "" : redactText(json?.message) || "登录失败" })
               if (ticket) finish(null, { serviceTicket: ticket })
               return
             }
@@ -304,7 +331,7 @@ export function startLoginPage({ timeoutMs = 5 * 60_000, open = true, onReady } 
               return
             }
           } catch (error) {
-            reply(response, { message: String(error.message) })
+            reply(response, { message: redactText(String(error.message)) })
             return
           }
           reply(response, { message: "未知接口" }, 404)

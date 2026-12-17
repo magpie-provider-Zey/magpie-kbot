@@ -1,25 +1,115 @@
 import { BASE_URL, SDK } from "./manifest.mjs"
 
 const PLACEHOLDER_NAMES = new Set(["默认", "default", "Default"])
-const VISION_MODEL_IDS = new Set([
-  "qwen3.8-flash",
-  "qwen3.8-max",
-  "deepseek-v4.1-flash-1017",
-  "kimi-k2.7-code",
+
+// Single source of model-family knowledge: capability flags, measured output limits and
+// tool_choice quirks all derive from this table. Families, not exact ids: upstream appends
+// or drops build dates (e.g. -1017 / -1214 / no suffix).
+export const MODEL_FAMILY_RULES = Object.freeze([
+  Object.freeze({
+    family: "qwen3.8-flash",
+    pattern: /^qwen3\.8-flash(?:$|[-_.])/i,
+    vision: true,
+    toolcall: true,
+  }),
+  Object.freeze({
+    family: "qwen3.8-max",
+    pattern: /^qwen3\.8-max(?:$|[-_.])/i,
+    vision: true,
+    toolcall: true,
+    outputLimit: 65536,
+  }),
+  Object.freeze({
+    family: "deepseek-v4-pro",
+    pattern: /^deepseek-v4-pro(?:$|[-_.])/i,
+    vision: false,
+    toolcall: true,
+  }),
+  Object.freeze({
+    family: "deepseek-v4.1-flash",
+    pattern: /^deepseek-v4\.1-flash(?:$|[-_.])/i,
+    vision: true,
+    toolcall: true,
+  }),
+  Object.freeze({
+    family: "glm-5.3",
+    pattern: /^glm-5\.3(?:$|[-_.])/i,
+    vision: false,
+    toolcall: true,
+  }),
+  Object.freeze({
+    family: "kimi-k2.7-code",
+    pattern: /^kimi-k2\.7-code(?:$|[-_.])/i,
+    vision: true,
+    toolcall: true,
+    toolChoice: Object.freeze({ noRequired: true }),
+  }),
+  Object.freeze({
+    family: "minimax-m2.5",
+    pattern: /^minimax-m2\.5(?:$|[-_.])/i,
+    vision: false,
+    toolcall: true,
+    toolChoice: Object.freeze({ namedAsRequired: true }),
+  }),
 ])
 
-const MEASURED_OUTPUT_LIMITS = new Map([["qwen3.8-max", 65536]])
-const TOOLCALL_MODEL_IDS = new Set([
-  "qwen3.8-flash",
-  "qwen3.8-max",
-  "deepseek-v4-pro",
-  "deepseek-v4.1-flash-1017",
-  "glm-5.3",
-  "kimi-k2.7-code",
-  "MiniMax-M2.5",
-])
+export const VISION_MODEL_PATTERNS = Object.freeze(
+  MODEL_FAMILY_RULES.filter((rule) => rule.vision).map((rule) => rule.pattern),
+)
+export const TOOLCALL_MODEL_PATTERNS = Object.freeze(
+  MODEL_FAMILY_RULES.filter((rule) => rule.toolcall).map((rule) => rule.pattern),
+)
+export const MEASURED_OUTPUT_LIMITS = Object.freeze(
+  MODEL_FAMILY_RULES.filter((rule) => Number.isFinite(rule.outputLimit)).map((rule) => Object.freeze([rule.pattern, rule.outputLimit])),
+)
+export const TOOL_CHOICE_NO_REQUIRED = Object.freeze(
+  MODEL_FAMILY_RULES.filter((rule) => rule.toolChoice?.noRequired).map((rule) => rule.pattern),
+)
+export const TOOL_CHOICE_NAMED_AS_REQUIRED = Object.freeze(
+  MODEL_FAMILY_RULES.filter((rule) => rule.toolChoice?.namedAsRequired).map((rule) => rule.pattern),
+)
+
+// Config points for the catalog. Empty by default: unknown ids are passed to upstream and
+// names that already resolve are kept unchanged. Add entries here when upstream renames or
+// retires a model instead of adding special cases in chat.mjs.
+export const MODEL_ALIASES = Object.freeze({})
+export const UNAVAILABLE_MODEL_IDS = Object.freeze([])
+
+// Known fake upstream model labels that should be rewritten to the requested host model.
+// Captures currently show upstream echoing the real model id, so this table stays empty
+// until a fake label is observed; unknown values are always passed through.
+export const ECHO_MODEL_LABELS = Object.freeze({})
 
 export const CATALOG_TTL_MS = 300000
+export const CATALOG_STALE_TTL_MS = 300000
+
+export function modelRuleOf(id) {
+  const value = String(id ?? "").trim()
+  if (!value) return null
+  return MODEL_FAMILY_RULES.find((rule) => rule.pattern.test(value)) ?? null
+}
+
+export function capabilitiesOfModel(id) {
+  const rule = modelRuleOf(id)
+  return {
+    vision: rule?.vision === true,
+    toolcall: rule?.toolcall === true,
+    outputLimit: Number.isFinite(rule?.outputLimit) ? rule.outputLimit : undefined,
+    toolChoice: rule?.toolChoice ?? {},
+  }
+}
+
+export function toolChoicePolicyOf(id) {
+  const rule = modelRuleOf(id)
+  return {
+    noRequired: rule?.toolChoice?.noRequired === true,
+    namedAsRequired: rule?.toolChoice?.namedAsRequired === true,
+  }
+}
+
+function measuredOutputLimit(id) {
+  return capabilitiesOfModel(id).outputLimit
+}
 
 function largestContextWindow(item) {
   const values = [Number(item?.contextWindow)]
@@ -48,19 +138,24 @@ function displayNameOf(id, groupRows) {
 }
 
 export function catalogEntryOf(id, groupRows) {
-  const primary = groupRows[0] ?? {}
-  const efforts = reasoningEffortsOf(primary)
-  const image = VISION_MODEL_IDS.has(id)
-  const context = largestContextWindow(primary)
-  const declaredOutput = Number(primary.maxTokens) > 0 ? Math.trunc(Number(primary.maxTokens)) : 0
-  const measuredOutput = MEASURED_OUTPUT_LIMITS.get(id) ?? declaredOutput
+  const rows = Array.isArray(groupRows) && groupRows.length > 0 ? groupRows : [{}]
+  const primary = rows[0]
+  const efforts = [...new Set(rows.flatMap((item) => reasoningEffortsOf(item)))]
+  const capabilities = capabilitiesOfModel(id)
+  const image = capabilities.vision
+  const context = rows.reduce((largest, item) => Math.max(largest, largestContextWindow(item)), 0)
+  const declaredOutput = rows.reduce((largest, item) => {
+    const value = Number(item?.maxTokens)
+    return Number.isFinite(value) && value > largest ? Math.trunc(value) : largest
+  }, 0)
+  const measuredOutput = measuredOutputLimit(id) ?? declaredOutput
   const output = measuredOutput > 0 ? Math.min(declaredOutput || measuredOutput, measuredOutput) : 0
-  const reasoning = primary.deepThinking === true || efforts.length > 0
-  const disabled = groupRows.every((item) => item?.show === false)
+  const reasoning = rows.some((item) => item?.deepThinking === true) || efforts.length > 0
+  const disabled = rows.every((item) => item?.show === false)
   const rate = rateOf(primary)
   return {
     id,
-    name: displayNameOf(id, groupRows),
+    name: displayNameOf(id, rows),
     api: { id, url: BASE_URL, npm: SDK },
     status: "active",
     ...(rate > 0 ? { rate } : {}),
@@ -69,7 +164,7 @@ export function catalogEntryOf(id, groupRows) {
     capabilities: {
       temperature: true,
       reasoning,
-      toolcall: TOOLCALL_MODEL_IDS.has(id),
+      toolcall: capabilities.toolcall,
       attachment: image,
       input: { text: true, image, audio: false, video: false, pdf: false },
       output: { text: true, image: false, audio: false, video: false, pdf: false },
@@ -101,19 +196,104 @@ export function findEntry(entries, requested) {
   return entries.find((entry) => entry.id === text) ?? entries.find((entry) => entry.name === text) ?? null
 }
 
-export function entryForRequest(entries, requested) {
-  const text = String(requested ?? "").trim()
-  const found = findEntry(entries, text)
-  if (found) return found
-  if (!text) return null
+function bareModelId(value) {
+  const text = String(value ?? "").trim()
+  if (!text) return ""
   const cut = text.lastIndexOf("/")
-  return { id: cut >= 0 ? text.slice(cut + 1) : text }
+  return cut >= 0 ? text.slice(cut + 1) : text
 }
 
-export function createCatalogCache({ load, ttlMs = CATALOG_TTL_MS, now = Date.now, limit = 64 } = {}) {
+export function resolveModelAlias(id, aliases = MODEL_ALIASES) {
+  const text = String(id ?? "").trim()
+  if (!text) return ""
+  const bare = bareModelId(text)
+  if (Object.prototype.hasOwnProperty.call(aliases, bare)) return String(aliases[bare])
+  if (Object.prototype.hasOwnProperty.call(aliases, text)) return String(aliases[text])
+  return text
+}
+
+export function isUnavailableModel(id, unavailable = UNAVAILABLE_MODEL_IDS) {
+  const text = String(id ?? "").trim()
+  if (!text) return false
+  const bare = bareModelId(text)
+  return unavailable.some((item) => {
+    const value = String(item ?? "").trim()
+    return value === text || value === bare || bareModelId(value) === bare
+  })
+}
+
+export function entryForRequest(entries, requested, { aliases = MODEL_ALIASES } = {}) {
+  const text = String(requested ?? "").trim()
+  if (!text) return null
+  const resolved = resolveModelAlias(text, aliases)
+  const found = findEntry(entries, text) ?? (resolved !== text ? findEntry(entries, resolved) : null)
+  if (found) return found
+  const id = bareModelId(resolved)
+  return { id }
+}
+
+export function modelKeyOf(value) {
+  return bareModelId(value)
+}
+
+export function isRequestEcho(upstreamModel, { hostModel = "", entryId = "", echoLabels = ECHO_MODEL_LABELS } = {}) {
+  const upstream = String(upstreamModel ?? "").trim()
+  if (!upstream) return true
+  const host = String(hostModel ?? "").trim()
+  const id = String(entryId ?? "").trim()
+  if (host && upstream === host) return true
+  if (id && upstream === id) return true
+  const upstreamKey = modelKeyOf(upstream)
+  if (host && upstreamKey && upstreamKey === modelKeyOf(host)) return true
+  if (id && upstreamKey && upstreamKey === modelKeyOf(id)) return true
+  return Object.prototype.hasOwnProperty.call(echoLabels, upstream)
+}
+
+/**
+ * Resolve the model value written into the response.
+ * Rewrite only request-equivalent echoes and known fake labels; pass unknown upstream
+ * values through unchanged so real model swaps stay visible to the host.
+ */
+export function servedModelFor(upstreamModel, { hostModel = "", entryId = "", echoLabels = ECHO_MODEL_LABELS } = {}) {
+  const host = String(hostModel ?? "").trim()
+  const id = String(entryId ?? "").trim()
+  const fallback = host || id
+  const upstream = String(upstreamModel ?? "").trim()
+  if (!upstream) return fallback
+  if (Object.prototype.hasOwnProperty.call(echoLabels, upstream)) {
+    const mapped = echoLabels[upstream]
+    return typeof mapped === "string" && mapped ? mapped : fallback
+  }
+  if (isRequestEcho(upstream, { hostModel, entryId, echoLabels })) return fallback
+  return upstream
+}
+
+function markStale(value, at) {
+  if (value && (typeof value === "object" || typeof value === "function")) {
+    Object.defineProperty(value, "stale", { value: true, enumerable: false, configurable: true, writable: true })
+    Object.defineProperty(value, "staleAt", { value: at, enumerable: false, configurable: true, writable: true })
+  }
+  return value
+}
+
+function clearStale(value) {
+  if (value && (typeof value === "object" || typeof value === "function")) {
+    delete value.stale
+    delete value.staleAt
+  }
+  return value
+}
+
+export function createCatalogCache({
+  load,
+  ttlMs = CATALOG_TTL_MS,
+  staleTtlMs = CATALOG_STALE_TTL_MS,
+  now = Date.now,
+  limit = 64,
+} = {}) {
   const cached = new Map()
   const pending = new Map()
-  const stats = { hits: 0, misses: 0, failures: 0 }
+  const stats = { hits: 0, misses: 0, failures: 0, staleHits: 0 }
   return {
     stats,
     async get(key, { force = false } = {}) {
@@ -128,6 +308,7 @@ export function createCatalogCache({ load, ttlMs = CATALOG_TTL_MS, now = Date.no
       const task = Promise.resolve()
         .then(() => load(key))
         .then((value) => {
+          clearStale(value)
           cached.delete(key)
           cached.set(key, { value, at: now() })
           while (cached.size > limit) cached.delete(cached.keys().next().value)
@@ -135,6 +316,11 @@ export function createCatalogCache({ load, ttlMs = CATALOG_TTL_MS, now = Date.no
         })
         .catch((error) => {
           stats.failures += 1
+          const existing = cached.get(key)
+          if (existing && now() - existing.at <= ttlMs + staleTtlMs) {
+            stats.staleHits += 1
+            return markStale(existing.value, existing.at)
+          }
           cached.delete(key)
           throw error
         })

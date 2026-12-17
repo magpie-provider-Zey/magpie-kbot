@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { redactText } from "./redact.mjs"
 
 export function sseHeaders() {
   return {
@@ -23,15 +24,15 @@ export function encodeChunk(id, model, options) {
   return `data: ${JSON.stringify(chunkPayload(id, model, options))}\n\n`
 }
 
-export function encodeError(message, status = 502) {
-  return `data: ${JSON.stringify({ error: { message: String(message), type: "provider_error", code: status } })}\n\n`
+export function encodeError(message, status = 502, hint = "") {
+  return `data: ${JSON.stringify({ error: { message: redactText(message), type: "provider_error", code: status, ...(hint ? { hint: redactText(hint) } : {}) } })}\n\n`
 }
 
 export function encodeDone() {
   return "data: [DONE]\n\n"
 }
 
-export function jsonCompletion(id, model, text, { toolCalls = [], usage, finishReason = null } = {}) {
+export function jsonCompletion(id, model, text, { toolCalls = [], usage, finishReason = null, reasoningContent = "" } = {}) {
   return {
     id,
     object: "chat.completion",
@@ -42,6 +43,7 @@ export function jsonCompletion(id, model, text, { toolCalls = [], usage, finishR
       message: {
         role: "assistant",
         content: text || null,
+        ...(reasoningContent ? { reasoning_content: reasoningContent, reasoning: reasoningContent } : {}),
         ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
       },
       finish_reason: toolCalls.length ? "tool_calls" : finishReason || "stop",
@@ -54,8 +56,8 @@ export function newCompletionId() {
   return `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`
 }
 
-export function errorResponse(message, status = 502, headers = {}) {
-  return new Response(JSON.stringify({ error: { message: String(message), type: "provider_error" } }), {
+export function errorResponse(message, status = 502, headers = {}, hint = "") {
+  return new Response(JSON.stringify({ error: { message: redactText(message), type: "provider_error", ...(hint ? { hint: redactText(hint) } : {}) } }), {
     status,
     headers: { "content-type": "application/json; charset=utf-8", ...headers },
   })

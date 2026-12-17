@@ -6,6 +6,9 @@ import { BASE_URL, FIRST_LINE, META, PROVIDER, PROVIDERS, SDK } from "./src/mani
 import { createCatalogCache, entriesById, entryForRequest, normalizeCatalog } from "./src/models.mjs"
 import { errorResponse } from "./src/protocol.mjs"
 import { planOf, quotaWindowsOf } from "./src/quota.mjs"
+import { redactText } from "./src/redact.mjs"
+import { createRefreshLock } from "./src/refresh-lock.mjs"
+import { createRequestGate } from "./src/request-gate.mjs"
 import { basicInfoByTicket, newUtdId } from "./src/uop.mjs"
 import { wsgEncrypt } from "./src/wsg.mjs"
 
@@ -34,7 +37,14 @@ function authKey(account) {
 }
 
 function failedLogin(error) {
-  return { type: "failed", error: String(error?.message || error) }
+  return { type: "failed", error: redactText(String(error?.message || error)) }
+}
+
+function refreshKeyOf(credential) {
+  const parts = [credential?.utdId, credential?.userId, credential?.userDataDir]
+    .map((value) => String(value ?? "").trim())
+    .filter(Boolean)
+  return parts.length > 0 ? parts.join("|") : ""
 }
 
 function localImportSuccess(account, plan) {
@@ -66,6 +76,9 @@ export const KbotPlugin = async (_input = {}, options = {}) => {
   const catalog = createCatalogCache({
     load: async (utdId) => normalizeCatalog(await listModels(accountsByUtdId.get(utdId))),
   })
+  const gate = options.requestGate ?? createRequestGate()
+  const refreshLock = createRefreshLock({ replayMs: options.refreshReplayMs ?? 60000 })
+  const readLocalAccount = options.readAccount ?? readAccount
   const quotaCache = new Map()
   const quotaPending = new Map()
   const quotaLimit = 64
@@ -209,8 +222,10 @@ export const KbotPlugin = async (_input = {}, options = {}) => {
       async refresh(auth) {
         const credential = credentialOf(auth)
         if (!credential?.userDataDir) return undefined
+        const key = refreshKeyOf(credential)
+        if (!key) return undefined
         try {
-          return { key: authKey(readAccount(credential.userDataDir)) }
+          return await refreshLock.run(key, async () => ({ key: authKey(await readLocalAccount(credential.userDataDir)) }))
         } catch {
           return undefined
         }
@@ -236,10 +251,10 @@ export const KbotPlugin = async (_input = {}, options = {}) => {
             try {
               entries = await catalogFor(credential)
             } catch (error) {
-              return errorResponse(`模型目录读取失败：${error?.message || error}`, error?.status || 502)
+              return errorResponse(`模型目录读取失败：${redactText(error?.message || error)}`, error?.status || 502)
             }
             const entry = entryForRequest(entries, body?.model)
-            return chatResponse({ account: credential, body, entry, firstLine: FIRST_LINE, signal: request.signal })
+            return chatResponse({ account: credential, body, entry, firstLine: FIRST_LINE, signal: request.signal, gate })
           },
         }
       },
@@ -257,7 +272,7 @@ export const KbotPlugin = async (_input = {}, options = {}) => {
           const data = await usageFor(credential)
           return withExportAction({ windows: quotaWindowsOf(data), plan: planOf(data) })
         } catch (error) {
-          return withExportAction({ error: String(error?.message || error), windows: [] })
+          return withExportAction({ error: redactText(String(error?.message || error)), windows: [] })
         }
       },
 

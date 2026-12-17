@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { chat as upstreamChat, errorOfFrame, openChat } from "./harness.mjs"
+import { UNAVAILABLE_MODEL_IDS, isUnavailableModel, servedModelFor, toolChoicePolicyOf } from "./models.mjs"
 import { encodeChunk, encodeDone, encodeError, errorResponse, jsonCompletion, newCompletionId, sseHeaders } from "./protocol.mjs"
 
 const FORWARDED_FIELDS = [
@@ -17,8 +18,6 @@ const FORWARDED_FIELDS = [
 ]
 
 const TOOL_CHOICES = new Set(["none", "auto", "required"])
-const NO_REQUIRED_CHOICE = new Set(["kimi-k2.7-code"])
-const NO_NAMED_CHOICE = new Set(["MiniMax-M2.5"])
 
 function pinFirstLine(text, firstLine) {
   const value = String(text ?? "")
@@ -68,20 +67,21 @@ export function normalizeTools(tools) {
 }
 
 export function normalizeToolChoice(toolChoice, model = "") {
+  const policy = toolChoicePolicyOf(model)
   if (typeof toolChoice === "string") {
     const value = toolChoice.trim().toLowerCase()
     if (!TOOL_CHOICES.has(value)) return "auto"
-    if (value === "required" && NO_REQUIRED_CHOICE.has(model)) return "auto"
+    if (value === "required" && policy.noRequired) return "auto"
     return value
   }
   if (!toolChoice || typeof toolChoice !== "object" || Array.isArray(toolChoice)) return undefined
   const type = typeof toolChoice.type === "string" ? toolChoice.type.trim().toLowerCase() : ""
   if (type === "none") return "none"
   if (type === "auto") return "auto"
-  if (type === "required") return NO_REQUIRED_CHOICE.has(model) ? "auto" : "required"
+  if (type === "required") return policy.noRequired ? "auto" : "required"
   const name = typeof toolChoice.function?.name === "string" ? toolChoice.function.name.trim() : ""
   if (!name) return "auto"
-  if (NO_NAMED_CHOICE.has(model)) return "required"
+  if (policy.namedAsRequired) return "required"
   return { type: "function", function: { name } }
 }
 
@@ -224,6 +224,15 @@ function finishOf(frame) {
   return reason && reason !== "null" ? reason : null
 }
 
+function frameModelOf(frame) {
+  const value = frame?.model
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function accountKeyOf(account) {
+  return String(account?.utdId ?? account?.userId ?? "anonymous").trim() || "anonymous"
+}
+
 function mergeToolCalls(collected, deltaToolCalls) {
   for (const part of Array.isArray(deltaToolCalls) ? deltaToolCalls : []) {
     const index = Number.isInteger(part.index) ? part.index : collected.length
@@ -240,6 +249,8 @@ function errorHeaders(error) {
   if (error?.contentType) headers["content-type"] = error.contentType
   if (error?.retryAfter) headers["retry-after"] = error.retryAfter
   if (error?.signIn) headers["x-magpie-sign-in"] = error.signIn
+  if (error?.category) headers["x-magpie-error-category"] = error.category
+  if (error?.hint) headers["x-magpie-error-hint"] = encodeURIComponent(error.hint)
   return headers
 }
 
@@ -250,21 +261,60 @@ function responseFromError(error) {
     const body = status === 204 || status === 304 || !error.upstreamBody ? null : error.upstreamBody
     return new Response(body, { status, headers })
   }
-  return errorResponse(error?.message || String(error), status, headers)
+  return errorResponse(error?.message || String(error), status, headers, error?.hint)
 }
 
-export async function chatResponse({ account, body, entry, firstLine = "", signal }) {
+export async function chatResponse({
+  account,
+  body,
+  entry,
+  firstLine = "",
+  signal,
+  gate,
+  firstByteTimeoutMs,
+  idleTimeoutMs,
+  unavailable = UNAVAILABLE_MODEL_IDS,
+}) {
   const model = String(entry?.id ?? "").trim()
   if (!model) return errorResponse("本地策略：请求没有模型 id", 400)
+  if (isUnavailableModel(model, unavailable)) {
+    return errorResponse(
+      `本地策略：模型「${model}」在当前不可用名单中`,
+      404,
+      { "x-magpie-error-category": "model_unavailable" },
+      "该模型已被标记为不可用，请更换模型。",
+    )
+  }
 
   const completionId = newCompletionId()
   const messages = normalizeMessages(body?.messages, firstLine, { callPrefix: completionId.replace(/^chatcmpl-/, "call_") })
   if (messages.length === 0) return errorResponse("本地策略：请求没有可用消息", 400)
   const payload = upstreamPayload({ model, body, messages })
   const hostModel = String(body?.model ?? model)
+  const gateKey = accountKeyOf(account)
+  const noteFailure = (error) => {
+    if (!gate) return
+    if (error?.status === 429) gate.noteRateLimit?.(gateKey, error.retryAfter)
+    else if (error?.status === 403 && error?.category === "risk_control") gate.noteRisk?.(gateKey)
+  }
+  if (gate) {
+    const blocked = gate.check?.(gateKey)
+    if (blocked?.limited) {
+      const headers = { "retry-after": String(blocked.retryAfterSec) }
+      if (blocked.category) headers["x-magpie-error-category"] = blocked.category
+      return errorResponse(blocked.message, blocked.status, headers, blocked.hint)
+    }
+    try {
+      await gate.acquire?.(gateKey, { signal })
+    } catch (error) {
+      return responseFromError(error)
+    }
+  }
 
   if (body?.stream === false || body?.stream === undefined) {
     let text = ""
+    let reasoningContent = ""
+    let servedModel = null
     const toolCalls = []
     let finishReason = null
     let usage = null
@@ -272,19 +322,27 @@ export async function chatResponse({ account, body, entry, firstLine = "", signa
       const result = await upstreamChat(account, {
         payload,
         signal,
+        firstByteTimeoutMs,
+        idleTimeoutMs,
         onFrame(frame) {
+          const upstreamModel = frameModelOf(frame)
+          if (upstreamModel) servedModel = upstreamModel
           const delta = deltaOf(frame)
           if (typeof delta?.content === "string") text += delta.content
+          if (typeof delta?.reasoning_content === "string") reasoningContent += delta.reasoning_content
           if (Array.isArray(delta?.tool_calls)) mergeToolCalls(toolCalls, delta.tool_calls)
           finishReason = finishOf(frame) ?? finishReason
         },
       })
       usage = result.usage
     } catch (error) {
+      noteFailure(error)
       return responseFromError(error)
     }
+    gate?.noteSuccess?.(gateKey)
     const calls = sanitizeToolCalls(toolCalls, completionId)
-    return new Response(JSON.stringify(jsonCompletion(completionId, hostModel, text, { toolCalls: calls, usage, finishReason })), {
+    const responseModel = servedModelFor(servedModel, { hostModel, entryId: model })
+    return new Response(JSON.stringify(jsonCompletion(completionId, responseModel, text, { toolCalls: calls, usage, finishReason, reasoningContent })), {
       status: 200,
       headers: { "content-type": "application/json; charset=utf-8" },
     })
@@ -298,29 +356,43 @@ export async function chatResponse({ account, body, entry, firstLine = "", signa
   let upstream
   let first
   try {
-    upstream = await openChat(account, { payload, signal: abortController.signal })
+    upstream = await openChat(account, {
+      payload,
+      signal: abortController.signal,
+      firstByteTimeoutMs,
+      idleTimeoutMs,
+    })
     first = await upstream.nextFrame()
   } catch (error) {
     abortController.abort()
+    noteFailure(error)
     return responseFromError(error)
   }
   if (first.frame) {
     const failure = errorOfFrame(first.frame)
     if (failure) {
       abortController.abort()
+      noteFailure(failure)
       return responseFromError(failure)
     }
   }
+  gate?.noteSuccess?.(gateKey)
   const encoder = new TextEncoder()
   const stream = new ReadableStream({
     async start(controller) {
       const push = (value) => controller.enqueue(encoder.encode(value))
       let finishReason = null
       let usage = null
+      let responseModel = servedModelFor(frameModelOf(first.frame), { hostModel, entryId: model })
       const consume = (frame) => {
+        const upstreamModel = frameModelOf(frame)
+        if (upstreamModel) responseModel = servedModelFor(upstreamModel, { hostModel, entryId: model })
         const delta = deltaOf(frame)
         if (delta && (delta.content !== undefined || delta.reasoning_content !== undefined || delta.tool_calls !== undefined || delta.role !== undefined)) {
-          push(encodeChunk(completionId, hostModel, { delta }))
+          const outDelta = typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0
+            ? { ...delta, reasoning: delta.reasoning_content }
+            : delta
+          push(encodeChunk(completionId, responseModel, { delta: outDelta }))
         }
         finishReason = finishOf(frame) ?? finishReason
         if (frame?.usage) usage = frame.usage
@@ -336,10 +408,13 @@ export async function chatResponse({ account, body, entry, firstLine = "", signa
             consume(next.frame)
           }
         }
-        push(encodeChunk(completionId, hostModel, { delta: {}, finishReason: finishReason ?? "stop", usage }))
+        push(encodeChunk(completionId, responseModel, { delta: {}, finishReason: finishReason ?? "stop", usage }))
         push(encodeDone())
       } catch (error) {
-        if (!abortController.signal.aborted) push(encodeError(error?.message || error, error?.status || 502))
+        if (!abortController.signal.aborted) {
+          noteFailure(error)
+          push(encodeError(error?.message || error, error?.status || 502, error?.hint))
+        }
         push(encodeDone())
       } finally {
         controller.close()

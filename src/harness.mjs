@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { randomUUID } from "node:crypto"
 import { AGENT_ORIGIN, CLIENT_VERSION, META } from "./manifest.mjs"
 import { BIZ_ID, COMMON_QUERY, OPENAI_USER_AGENT, PATHS, USAGE_QUERY } from "./config.mjs"
+import { redactText } from "./redact.mjs"
 import { signRequest } from "./signer.mjs"
 import { wsgDecrypt, wsgEncrypt } from "./wsg.mjs"
 
@@ -49,6 +50,15 @@ const QUOTA_RE = /积分|额度|余额|credit|quota|balance|insufficient|members
 const RATE_RE = /限流|频繁|rate.?limit|too.?many|throttl/i
 const PERMISSION_RE = /权限|无权|forbidden|permission|not.?allowed|prohibit/i
 const NOTFOUND_RE = /不存在|not.?found|model.*(?:invalid|not.?support)|模型.*(?:不可用|不存在)/i
+const CONTENT_FILTER_RE = /内容过滤|内容安全|content.?filter|content.?policy|违规|敏感词|非法请求|permission_error|safety|审核未通过|审核/i
+const RISK_BLOCK_RE = /风控|风险控制|risk.?control|risk.?block|设备异常|异常请求|环境异常|账号异常|频繁操作|人机验证|滑块|captcha/i
+
+export const FORBIDDEN_HINT = "上游拒绝请求（403）：可能是权限不足、内容过滤或风控限制，请稍后重试。"
+export const CONTENT_FILTER_HINT = "上游内容过滤拦截：请求内容触发了上游审核，请调整输入后重试。"
+export const RISK_BLOCK_HINT = "上游风控拦截：请求可能因频率或环境异常被拦，请暂停几分钟后再试，不要并发重试。"
+export const PERMISSION_HINT = "上游权限不足：当前账号无权使用该模型或接口，请检查账号权限或更换账号。"
+export const RATE_LIMIT_HINT = "上游限流，请稍后再试。"
+export const NOT_FOUND_HINT = "上游未找到模型或接口，请检查模型 id 是否可用。"
 
 function parsedPayload(text) {
   if (typeof text !== "string") return { text: String(text ?? ""), json: null }
@@ -57,11 +67,21 @@ function parsedPayload(text) {
 
 function messageOf(json, text) {
   const message = json?.errorMsg ?? json?.message ?? json?.msg ?? json?.error?.message
-  return String(message ?? "").trim() || String(text ?? "").trim().slice(0, 300) || "请求失败"
+  const raw = String(message ?? "").trim() || String(text ?? "").trim().slice(0, 300) || "请求失败"
+  return redactText(raw)
 }
 
 function codeOf(json) {
   return String(json?.errorCode ?? json?.error_code ?? json?.code ?? json?.error?.code ?? "")
+}
+
+export function classifyForbidden(text, json) {
+  const message = String(json?.errorMsg ?? json?.message ?? json?.msg ?? json?.error?.message ?? "").trim()
+  const signature = `${codeOf(json)} ${message} ${json?.error_code_debug ?? ""} ${String(text ?? "")}`
+  if (CONTENT_FILTER_RE.test(signature)) return { category: "content_filter", hint: CONTENT_FILTER_HINT }
+  if (RISK_BLOCK_RE.test(signature)) return { category: "risk_control", hint: RISK_BLOCK_HINT }
+  if (PERMISSION_RE.test(signature)) return { category: "permission", hint: PERMISSION_HINT }
+  return { category: "forbidden", hint: FORBIDDEN_HINT }
 }
 
 export function errorFromPayload(text, fallbackStatus = 502) {
@@ -79,29 +99,52 @@ export function errorFromPayload(text, fallbackStatus = 502) {
     error.signIn = "kept"
   } else if (RATE_RE.test(signature)) {
     error.status = 429
-  } else if (PERMISSION_RE.test(signature)) {
+    error.category = "rate_limit"
+    error.hint = RATE_LIMIT_HINT
+  } else if (PERMISSION_RE.test(signature) || CONTENT_FILTER_RE.test(signature) || RISK_BLOCK_RE.test(signature)) {
     error.status = 403
+    Object.assign(error, classifyForbidden(text, json))
   } else if (NOTFOUND_RE.test(signature)) {
     error.status = 404
+    error.category = "not_found"
+    error.hint = NOT_FOUND_HINT
   } else {
     const embedded = Number(json?.httpCode ?? json?.http_code)
     error.status = Number.isInteger(embedded) && embedded >= 400 && embedded <= 599 ? embedded : fallbackStatus
+    if (error.status === 403) Object.assign(error, classifyForbidden(text, json))
+    else if (error.status === 429) {
+      error.category = "rate_limit"
+      error.hint = RATE_LIMIT_HINT
+    } else if (error.status === 404) {
+      error.category = "not_found"
+      error.hint = NOT_FOUND_HINT
+    }
   }
   return error
 }
 
 export function errorFromResponse(response, text) {
-  const { json } = parsedPayload(text)
-  const error = new Error(messageOf(json, text))
+  const rawText = typeof text === "string" ? text : String(text ?? "")
+  const { json } = parsedPayload(rawText)
+  const error = new Error(messageOf(json, rawText))
   error.status = response.status
-  error.upstreamBody = text
+  error.upstreamBody = redactText(rawText)
   error.contentType = response.headers.get("content-type") || ""
   const retryAfter = response.headers.get("retry-after")
   if (retryAfter) error.retryAfter = retryAfter
-  if (response.status === 401 && LOGIN_RE.test(`${codeOf(json)} ${messageOf(json, text)} ${text}`)) {
+  if (response.status === 401 && LOGIN_RE.test(`${codeOf(json)} ${messageOf(json, rawText)} ${rawText}`)) {
     error.signIn = "expired"
   } else if (response.status === 402) {
     error.signIn = "kept"
+  }
+  if (response.status === 403) {
+    Object.assign(error, classifyForbidden(rawText, json))
+  } else if (response.status === 429) {
+    error.category = "rate_limit"
+    error.hint = RATE_LIMIT_HINT
+  } else if (response.status === 404) {
+    error.category = "not_found"
+    error.hint = NOT_FOUND_HINT
   }
   return error
 }
@@ -109,7 +152,9 @@ export function errorFromResponse(response, text) {
 export function errorOfFrame(frame) {
   if (!frame || typeof frame !== "object") return null
   const finish = frame.choices?.[0]?.finish_reason ?? frame.finish_reason
-  const flagged = Boolean(frame.errorCode || frame.error_code || frame.code)
+  const rawCode = frame.errorCode ?? frame.error_code ?? frame.code
+  const hasErrorCode = rawCode !== undefined && rawCode !== null && rawCode !== "" && String(rawCode) !== "0"
+  const flagged = hasErrorCode
     || (frame.error !== undefined && frame.error !== null && frame.error !== false)
     || frame.success === false
     || String(finish ?? "").toUpperCase() === "ERROR"
@@ -124,13 +169,42 @@ async function readJson(response) {
   return { text, json }
 }
 
+export const CATALOG_TIMEOUT_MS = 20000
+export const USAGE_TIMEOUT_MS = 20000
+export const CHAT_FIRST_BYTE_TIMEOUT_MS = 60000
+export const CHAT_IDLE_TIMEOUT_MS = 120000
+
+export function timeoutError(label, error) {
+  if (error?.name !== "TimeoutError" && error?.cause?.name !== "TimeoutError") return error
+  const wrapped = new Error(`${label}超时`)
+  wrapped.status = 504
+  wrapped.cause = error
+  return wrapped
+}
+
+function streamTimeoutError(kind) {
+  const idle = kind === "idle"
+  const error = new Error(idle ? "上游流式响应空闲超时" : "上游流式响应首包超时")
+  error.status = 504
+  error.code = idle ? "stream_idle_timeout" : "stream_first_byte_timeout"
+  return error
+}
+
 export async function listModels(account) {
   const requestId = randomUUID()
   const request = signRequest({ method: "GET", path: PATHS.models, ut: account.utdId, bizId: BIZ_ID, reqId: requestId })
-  const response = await fetch(`${AGENT_ORIGIN}${PATHS.models}?${harnessQuery(account, requestId)}`, {
-    headers: harnessHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
-  })
-  const { text, json } = await readJson(response)
+  let response
+  let read
+  try {
+    response = await fetch(`${AGENT_ORIGIN}${PATHS.models}?${harnessQuery(account, requestId)}`, {
+      headers: harnessHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
+      signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
+    })
+    read = await readJson(response)
+  } catch (error) {
+    throw timeoutError("上游模型目录请求", error)
+  }
+  const { text, json } = read
   if (!response.ok) throw errorFromResponse(response, text)
   if (json?.success !== true) throw errorFromPayload(text, 502)
   const models = json?.data?.models
@@ -142,22 +216,64 @@ export async function listModels(account) {
   return models
 }
 
-export async function openChat(account, { payload, signal }) {
+export async function openChat(account, {
+  payload,
+  signal,
+  firstByteTimeoutMs = CHAT_FIRST_BYTE_TIMEOUT_MS,
+  idleTimeoutMs = CHAT_IDLE_TIMEOUT_MS,
+} = {}) {
   const bodyText = JSON.stringify(payload)
   const requestId = payload.request_id
   const request = signRequest({ method: "POST", path: PATHS.chat, ut: account.utdId, bizId: BIZ_ID, reqId: requestId, bodyText })
-  const response = await fetch(`${AGENT_ORIGIN}${PATHS.chat}?${harnessQuery(account, requestId)}`, {
+  const controller = new AbortController()
+  const onExternalAbort = () => controller.abort(signal?.reason)
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason)
+    else signal.addEventListener("abort", onExternalAbort, { once: true })
+  }
+  const cleanupExternal = () => signal?.removeEventListener?.("abort", onExternalAbort)
+  const startedAt = Date.now()
+  const fetchPromise = fetch(`${AGENT_ORIGIN}${PATHS.chat}?${harnessQuery(account, requestId)}`, {
     method: "POST",
     headers: harnessHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "text/event-stream" }),
     body: bodyText,
-    signal,
+    signal: controller.signal,
   })
+  fetchPromise.catch(() => {})
+  let response
+  if (firstByteTimeoutMs > 0) {
+    let timer = null
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort(new DOMException("first byte timeout", "TimeoutError"))
+        reject(streamTimeoutError("first_byte"))
+      }, firstByteTimeoutMs)
+    })
+    try {
+      response = await Promise.race([fetchPromise, timeoutPromise])
+    } catch (error) {
+      cleanupExternal()
+      controller.abort()
+      throw error
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  } else {
+    try {
+      response = await fetchPromise
+    } catch (error) {
+      cleanupExternal()
+      throw error
+    }
+  }
   if (!response.ok) {
+    cleanupExternal()
     const text = await response.text().catch(() => "")
     throw errorFromResponse(response, text)
   }
   const contentType = response.headers.get("content-type") || ""
   if (!contentType.includes("text/event-stream")) {
+    cleanupExternal()
     const text = await response.text().catch(() => "")
     throw errorFromPayload(text, 502)
   }
@@ -165,36 +281,99 @@ export async function openChat(account, { payload, signal }) {
   const decoder = new TextDecoder()
   let buffer = ""
   let finished = false
+  let dataLines = []
+  let firstChunkSeen = false
+  function cleanup() {
+    cleanupExternal()
+  }
+  function dispatchEvent() {
+    if (dataLines.length === 0) return null
+    const payloadText = dataLines.join("\n").trim()
+    dataLines = []
+    if (!payloadText) return null
+    if (payloadText === "[DONE]") {
+      finished = true
+      cleanup()
+      return { done: true }
+    }
+    try {
+      return { frame: JSON.parse(payloadText) }
+    } catch {
+      return null
+    }
+  }
+  function consumeLine(rawLine) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
+    if (line === "") return dispatchEvent()
+    if (!line.startsWith("data:")) return null
+    const value = line.slice(5)
+    dataLines.push(value.startsWith(" ") ? value.slice(1) : value)
+    return null
+  }
+  async function readChunk() {
+    const isFirst = !firstChunkSeen
+    const limit = isFirst
+      ? (firstByteTimeoutMs > 0 ? Math.max(1, firstByteTimeoutMs - (Date.now() - startedAt)) : 0)
+      : idleTimeoutMs
+    if (!(limit > 0)) {
+      const result = await reader.read()
+      if (!result.done) firstChunkSeen = true
+      return result
+    }
+    let timer = null
+    let timedOut = false
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        reject(streamTimeoutError(isFirst ? "first_byte" : "idle"))
+        controller.abort(new DOMException("stream timeout", "TimeoutError"))
+        reader.cancel().catch(() => {})
+      }, limit)
+    })
+    try {
+      const result = await Promise.race([reader.read(), timeoutPromise])
+      if (timedOut) throw streamTimeoutError(isFirst ? "first_byte" : "idle")
+      if (!result.done) firstChunkSeen = true
+      return result
+    } catch (error) {
+      if (timedOut) throw streamTimeoutError(isFirst ? "first_byte" : "idle")
+      throw error
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
   async function nextFrame() {
     while (!finished) {
       const breakIndex = buffer.indexOf("\n")
       if (breakIndex >= 0) {
-        const line = buffer.slice(0, breakIndex).trim()
+        const rawLine = buffer.slice(0, breakIndex)
         buffer = buffer.slice(breakIndex + 1)
-        if (!line.startsWith("data:")) continue
-        const payloadText = line.slice(5).trim()
-        if (payloadText === "[DONE]") {
-          finished = true
-          return { done: true }
-        }
-        let frame
-        try { frame = JSON.parse(payloadText) } catch { continue }
-        return { frame }
+        const event = consumeLine(rawLine)
+        if (event) return event
+        continue
       }
-      const { done, value } = await reader.read()
+      const { done, value } = await readChunk()
       if (done) {
         finished = true
+        cleanup()
+        if (buffer.length > 0) {
+          const event = consumeLine(buffer)
+          buffer = ""
+          if (event) return event
+        }
+        const flushed = dispatchEvent()
+        if (flushed) return flushed
         break
       }
       buffer += decoder.decode(value, { stream: true })
     }
     return { done: true }
   }
-  return { nextFrame, cancel: () => reader.cancel().catch(() => {}) }
+  return { nextFrame, cancel: () => { cleanup(); controller.abort(); return reader.cancel().catch(() => {}) } }
 }
 
-export async function chat(account, { payload, signal, onFrame }) {
-  const stream = await openChat(account, { payload, signal })
+export async function chat(account, { payload, signal, onFrame, firstByteTimeoutMs, idleTimeoutMs }) {
+  const stream = await openChat(account, { payload, signal, firstByteTimeoutMs, idleTimeoutMs })
   let usage = null
   while (true) {
     const { frame, done } = await stream.nextFrame()
@@ -217,18 +396,25 @@ export async function readUsage(account) {
     ve: CLIENT_VERSION,
     ut: account.utdId,
   })
-  const response = await fetch(`${META.member}${PATHS.usage}?${query}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-u-content-encoding": "wg",
-      origin: META.website,
-      referer: `${META.website}/`,
-      "user-agent": `Mozilla/5.0 QuarkPC/${CLIENT_VERSION}`,
-    },
-    body: wsgEncrypt("{}"),
-  })
-  const text = await response.text()
+  let response
+  let text
+  try {
+    response = await fetch(`${META.member}${PATHS.usage}?${query}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-u-content-encoding": "wg",
+        origin: META.website,
+        referer: `${META.website}/`,
+        "user-agent": `Mozilla/5.0 QuarkPC/${CLIENT_VERSION}`,
+      },
+      body: wsgEncrypt("{}"),
+      signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
+    })
+    text = await response.text()
+  } catch (error) {
+    throw timeoutError("额度查询", error)
+  }
   let plain = text
   try { plain = wsgDecrypt(text) } catch {}
   if (!response.ok) throw errorFromResponse(response, plain)

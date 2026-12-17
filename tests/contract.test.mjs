@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 
 import { KbotPlugin, _internal } from "../index.mjs"
 import { uopSign } from "../src/signer.mjs"
@@ -92,4 +92,53 @@ test("本机导入成功结果带凭据与昵称", () => {
   assert.equal(result.uid, "123")
   assert.equal(JSON.parse(result.key).nickname, "测试账号")
   assert.equal(result.metadata.plan, "免费用户")
+})
+
+test("工程入口与文档齐全：scripts、NOTICE、README 模型表与命令", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+  assert.equal(pkg.scripts.test, "node --test")
+  assert.equal(pkg.scripts.check, "node scripts/check.mjs .")
+  assert.equal(pkg.scripts.doctor, "node scripts/doctor.mjs .")
+  assert.ok(pkg.scripts.probe)
+  for (const file of ["NOTICE.md", "scripts/doctor.mjs", "scripts/probe-live.mjs", "src/redact.mjs", "src/request-gate.mjs", "src/refresh-lock.mjs"]) {
+    assert.equal(existsSync(new URL(`../${file}`, import.meta.url)), true, file)
+  }
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8")
+  for (const id of ["qwen3.8-flash", "qwen3.8-max", "deepseek-v4-pro", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k2.7-code", "MiniMax-M2.5"]) {
+    assert.ok(readme.includes(id), id)
+  }
+  assert.match(readme, /node --test/)
+  assert.match(readme, /scripts\/doctor\.mjs/)
+  assert.match(readme, /scripts\/probe-live\.mjs/)
+  assert.match(readme, /已知限制/)
+  const notice = readFileSync(new URL("../NOTICE.md", import.meta.url), "utf8")
+  assert.match(notice, /MIT/)
+  assert.match(notice, /baijiu666\/magpie-kbot/)
+  const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8")
+  assert.match(changelog, /0\.3\.12-local/)
+  assert.match(changelog, /未验证/)
+})
+
+test("docs/protocol.md 记录回显、冷却、缓存兜底、别名与续期契约", () => {
+  const protocol = readFileSync(new URL("../docs/protocol.md", import.meta.url), "utf8")
+  for (const keyword of ["回显", "冷却", "last-good", "别名", "不可用名单", "续期", "single-flight", "首包", "空闲", "脱敏"]) {
+    assert.ok(protocol.includes(keyword), keyword)
+  }
+})
+
+test("模型特例与能力规则不在 chat.mjs 重复定义", () => {
+  const chat = readFileSync(new URL("../src/chat.mjs", import.meta.url), "utf8")
+  assert.equal(chat.includes("NO_REQUIRED_CHOICE"), false)
+  assert.equal(chat.includes("NO_NAMED_CHOICE"), false)
+  assert.equal(/kimi-k2/i.test(chat), false)
+  assert.equal(/minimax/i.test(chat), false)
+  const models = readFileSync(new URL("../src/models.mjs", import.meta.url), "utf8")
+  assert.match(models, /MODEL_FAMILY_RULES/)
+  assert.match(models, /MODEL_ALIASES/)
+  assert.match(models, /UNAVAILABLE_MODEL_IDS/)
+})
+
+test("docs/parity.md 同步 last-good、403 分类、冷却与回显限制", () => {
+  const parity = readFileSync(new URL("../docs/parity.md", import.meta.url), "utf8")
+  for (const keyword of ["last-good", "风控", "回显", "冷却"]) assert.ok(parity.includes(keyword), keyword)
 })

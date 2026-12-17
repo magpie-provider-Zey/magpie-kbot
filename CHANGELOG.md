@@ -1,5 +1,35 @@
 # 更新记录
 
+## 0.3.12-local — 2026-12-17
+
+改了什么：
+
+- 响应 `model` 回显：流式与非流式都读取上游帧 `model`，只重写空值、与请求等价的回声（含去 `kbot/` 前缀等价）与已知假标签表 `ECHO_MODEL_LABELS`；未知上游值原样透传，保留真实换模型证据。
+- 聊天流超时：`openChat` 新增首包 60 秒与数据块空闲 120 秒超时，超时转 504 `stream_first_byte_timeout` / `stream_idle_timeout`；每次数据块重置空闲计时；非流式聚合同样受控。
+- 错误分类与脱敏：403 按内容过滤 / 风控 / 权限 / 通用分类并给中文 `hint` 与 `x-magpie-error-category` / `x-magpie-error-hint` 响应头；429 保留 `Retry-After` 并给限流 hint；404 给中文 hint；新增 `src/redact.mjs`，错误消息、错误正文、SSE 错误帧、登录页与 `uop` 错误统一脱敏。
+- 账号冷却与节流：新增 `src/request-gate.mjs`，按账号隔离 429 冷却（按 `Retry-After`，上限 60 秒）与 403 风控指数退避（30 秒起，上限 10 分钟），冷却期内本地返回 429/503 + `Retry-After` 不发上游；支持 `KBOT_MIN_INTERVAL_MS` 等环境变量；成功清零连击。
+- 目录缓存 last-good：`createCatalogCache` 在加载失败时保留旧快照短时兜底 300 秒并标 `stale`，失败不写入新缓存，冷启动或超过兜底窗口才抛错。
+- 模型目录单源：`src/models.mjs` 的 `MODEL_FAMILY_RULES` 统一派生视觉、工具调用、实测输出上限与 kimi/MiniMax `tool_choice` 特例；新增 `MODEL_ALIASES`、`UNAVAILABLE_MODEL_IDS` 配置点（当前为空）；`chat.mjs` 不再定义模型正则。
+- 续期契约与锁：新增 `src/refresh-lock.mjs`，按账号身份 single-flight 合并并发 refresh、成功短时回放 60 秒、失败不缓存；浏览器登录账号（无 `userDataDir`）保持 `refresh: ""` / `expires: 0`，不自动续期；契约写入 `docs/protocol.md`。
+- `reasoning_content` 在流式 delta 与非流式 message 双写 `reasoning`；`errorOfFrame` 不再把 `code: "0"` 当作错误帧。
+- 工程化：README 补模型表、文件对照、命令与已知限制；新增 `NOTICE.md`、`scripts/doctor.mjs`（只读健康检查）、`scripts/probe-live.mjs`（经 3426 的只读 `GET /v1/models` 探活，默认不联网）；`package.json` 增加 `test` / `check` / `doctor` / `probe` scripts。
+- 第一轮（同日晚些前）改动保留：非流式 `reasoning_content` 累加、家族能力匹配、同 id 多行目录聚合、登录页定时器/端口生命周期、非聊天请求 20/15 秒超时、SSE 末尾残留行与多行 `data:` 拼接。
+
+怎么验证：
+
+- `node --test`：**151 tests / 151 pass / 0 fail / 0 skipped**，exit 0（基线 92 → 151；新增 `tests/redact.test.mjs`、`tests/request-gate.test.mjs`、`tests/refresh.test.mjs`、`tests/doctor.test.mjs`、`tests/probe-live.test.mjs`，扩充 models / harness / chat / properties / contract）。
+- `node scripts/check.mjs .`：**通过 145 · 失败 0**，exit 0。
+- `node scripts/doctor.mjs .`：**通过 39 · 失败 0**，exit 0（只读，不输出凭据）。
+- 改动/新增 `.mjs` 文件全部 `node --check` 通过；补丁集重放结果见 `E:\Claude\.code\magpie-runtime\plugin-patches\magpie-kbot\README.md`。
+
+未验证：
+
+- 未对真实上游发任何请求：首包 60 秒、空闲 120 秒、429/403 冷却阈值与 `Retry-After` 上限均为保守取值，只在假 fetch / 假时钟下验证。
+- 未在真实浏览器走完整扫码/短信登录；`uop` 与登录页超时、脱敏用假 fetch 验证。
+- 浏览器登录账号续期能力未实测（上游未验证存在可用的票据续期接口）；本机导入路径仍无本机客户端可测。
+- 响应 `model` 透传未知值后宿主 swapped 判定的真机表现未测；`probe-live.mjs --run` 未执行。
+- 补丁集重放只覆盖本地临时副本，未执行 `magpie plugin off/on` 或重启网关。
+
 ## 0.3.12 — 2026-12-16
 
 - 模型目录缓存与额度缓存补并发合并（single-flight）与 64 条上限：`src/models.mjs` `createCatalogCache` 同一 key 的并发 miss 共享一次加载；`index.mjs` `usageFor` 同一账号并发 miss 共享一次上游读取；失败不缓存、下次重试。
