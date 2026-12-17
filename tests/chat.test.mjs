@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 import { chatResponse, normalizeMessages, normalizeToolChoice, normalizeTools, sanitizeToolCalls, upstreamPayload } from "../src/chat.mjs"
-import { catalogEntryOf, entryForRequest } from "../src/models.mjs"
+import { catalogEntryOf, entryForRequest, normalizeCatalog } from "../src/models.mjs"
 import { createRequestGate } from "../src/request-gate.mjs"
 
 const capture = JSON.parse(readFileSync(new URL("../docs/reverse/kbot/captures/models.json", import.meta.url), "utf8"))
@@ -400,7 +400,7 @@ test("非 2xx 原状态、原对象、content-type 与 Retry-After 透传，401/
   }
 })
 
-test("响应 model 回显：未知上游值原样透传，请求等价回声改回宿主名（流式与非流式）", async () => {
+test("响应 model 统一回显公开 id：流式与非流式都不透传上游 raw/未知值", async () => {
   const unknownSse = 'data: {"model":"other-real-model","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
   const unknownJson = await withFakeUpstream(unknownSse, async () => {
     const response = await chatResponse({
@@ -410,7 +410,7 @@ test("响应 model 回显：未知上游值原样透传，请求等价回声改�
     })
     return response.json()
   })
-  assert.equal(unknownJson.model, "other-real-model")
+  assert.equal(unknownJson.model, "qwen3.8-flash")
   const unknownStream = await withFakeUpstream(unknownSse, async () => {
     const response = await chatResponse({
       account: { utdId: "u" },
@@ -419,7 +419,9 @@ test("响应 model 回显：未知上游值原样透传，请求等价回声改�
     })
     return response.text()
   })
-  for (const frame of sseFrames(unknownStream)) assert.equal(frame.model, "other-real-model")
+  const unknownFrames = sseFrames(unknownStream)
+  assert.ok(unknownFrames.length >= 2)
+  for (const frame of unknownFrames) assert.equal(frame.model, "qwen3.8-flash")
 
   const echoSse = 'data: {"model":"qwen3.8-flash","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
   const echoJson = await withFakeUpstream(echoSse, async () => {
@@ -430,7 +432,7 @@ test("响应 model 回显：未知上游值原样透传，请求等价回声改�
     })
     return response.json()
   })
-  assert.equal(echoJson.model, "kbot/qwen3.8-flash")
+  assert.equal(echoJson.model, "qwen3.8-flash")
   const echoStream = await withFakeUpstream(echoSse, async () => {
     const response = await chatResponse({
       account: { utdId: "u" },
@@ -439,7 +441,7 @@ test("响应 model 回显：未知上游值原样透传，请求等价回声改�
     })
     return response.text()
   })
-  for (const frame of sseFrames(echoStream)) assert.equal(frame.model, "kbot/qwen3.8-flash")
+  for (const frame of sseFrames(echoStream)) assert.equal(frame.model, "qwen3.8-flash")
 
   const noModelSse = 'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
   const noModel = await withFakeUpstream(noModelSse, async () => {
@@ -450,7 +452,51 @@ test("响应 model 回显：未知上游值原样透传，请求等价回声改�
     })
     return response.json()
   })
-  assert.equal(noModel.model, "kbot/qwen3.8-flash")
+  assert.equal(noModel.model, "qwen3.8-flash")
+})
+
+test("显示名、大小写、kbot/ 前缀与别名请求：所有流式帧、收尾 usage 帧与非流式 model 都是同一公开 id", async () => {
+  const entries = normalizeCatalog(capture.data.models)
+  const sse = [
+    'data: {"model":"raw-upstream-1","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"null"}]}\n\n',
+    'data: {"model":"raw-upstream-2","choices":[{"index":0,"delta":{"content":"b"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n',
+    "data: [DONE]\n\n",
+  ].join("")
+  const cases = [
+    { requested: "qwen3.8-flash", id: "qwen3.8-flash" },
+    { requested: "Qwen3.8-Flash", id: "qwen3.8-flash" },
+    { requested: "kbot/Qwen3.8-Flash", id: "qwen3.8-flash" },
+    { requested: "deepseek-v4.1-flash-1017", id: "deepseek-v4.1-flash-1017" },
+    { requested: "DeepSeek-v4.1-flash 1017", id: "deepseek-v4.1-flash-1017" },
+    { requested: "old-flash", id: "qwen3.8-flash", aliases: { "old-flash": "qwen3.8-flash" } },
+  ]
+  for (const item of cases) {
+    const entry = entryForRequest(entries, item.requested, { aliases: item.aliases })
+    assert.equal(entry.id, item.id, item.requested)
+    const streamText = await withFakeUpstream(sse, async () => {
+      const response = await chatResponse({
+        account: { utdId: "u" },
+        body: { model: item.requested, stream: true, messages: [{ role: "user", content: "hi" }] },
+        entry,
+      })
+      return response.text()
+    })
+    const frames = sseFrames(streamText)
+    assert.equal(frames.length, 3, item.requested)
+    for (const frame of frames) assert.equal(frame.model, item.id, item.requested)
+    assert.equal(frames[2].usage.total_tokens, 5, item.requested)
+    assert.equal(frames[2].model, item.id, item.requested)
+    const json = await withFakeUpstream(sse, async () => {
+      const response = await chatResponse({
+        account: { utdId: "u" },
+        body: { model: item.requested, stream: false, messages: [{ role: "user", content: "hi" }] },
+        entry,
+      })
+      return response.json()
+    })
+    assert.equal(json.model, item.id, item.requested)
+    assert.equal(json.usage.total_tokens, 5, item.requested)
+  }
 })
 
 test("reasoning_content 双写 reasoning（流式与非流式）", async () => {
@@ -688,10 +734,10 @@ test("不可用名单命中时本地返回 404，不发上游；默认名单为�
   })
 })
 
-test("流式后续帧的上游 model 变化会更新响应 model 字段", async () => {
+test("流式后续帧的上游 model 变化不泄漏，所有帧与收尾 usage 帧保持同一公开 id", async () => {
   const sse = [
     'data: {"model":"qwen3.8-flash","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"null"}]}\n\n',
-    'data: {"model":"other-real-model","choices":[{"index":0,"delta":{"content":"b"},"finish_reason":"stop"}]}\n\n',
+    'data: {"model":"raw-internal-20261218","choices":[{"index":0,"delta":{"content":"b"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n',
     "data: [DONE]\n\n",
   ].join("")
   const text = await withFakeUpstream(sse, async () => {
@@ -703,7 +749,7 @@ test("流式后续帧的上游 model 变化会更新响应 model 字段", async 
     return response.text()
   })
   const frames = sseFrames(text)
-  assert.equal(frames[0].model, "kbot/qwen3.8-flash")
-  assert.equal(frames[1].model, "other-real-model")
-  assert.equal(frames[2].model, "other-real-model")
+  assert.equal(frames.length, 3)
+  for (const frame of frames) assert.equal(frame.model, "qwen3.8-flash")
+  assert.equal(frames[2].usage.total_tokens, 2)
 })

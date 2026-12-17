@@ -72,12 +72,12 @@ export const TOOL_CHOICE_NAMED_AS_REQUIRED = Object.freeze(
 // Config points for the catalog. Empty by default: unknown ids are passed to upstream and
 // names that already resolve are kept unchanged. Add entries here when upstream renames or
 // retires a model instead of adding special cases in chat.mjs.
+// UNAVAILABLE_MODEL_IDS is also filtered out of provider.models (with a full-catalog fallback).
 export const MODEL_ALIASES = Object.freeze({})
 export const UNAVAILABLE_MODEL_IDS = Object.freeze([])
 
-// Known fake upstream model labels that should be rewritten to the requested host model.
-// Captures currently show upstream echoing the real model id, so this table stays empty
-// until a fake label is observed; unknown values are always passed through.
+// Legacy fallback labels for responses that carry no resolvable public model id.
+// Responses always echo the request's public model id, so this table stays empty.
 export const ECHO_MODEL_LABELS = Object.freeze({})
 
 export const CATALOG_TTL_MS = 300000
@@ -129,12 +129,103 @@ function rateOf(item) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
 }
 
+const ONE_MILLION = 1_000_000
+const MODEL_TAG_MAX = 16
+
+// Same rule as magpie frontend rawId(): letters and numbers only, lower-cased.
+export function idKeyOf(value) {
+  return String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+}
+
 function displayNameOf(id, groupRows) {
   const named = groupRows.find((item) => {
     const name = String(item?.name ?? "").trim()
     return name && !PLACEHOLDER_NAMES.has(name)
   })
-  return String(named?.name ?? "").trim() || id
+  const raw = String(named?.name ?? "").trim()
+  if (!raw) return id
+  const idKey = idKeyOf(id)
+  const rawKey = idKeyOf(raw)
+  if (!idKey || rawKey.includes(idKey)) return raw
+  // The frontend shows the full id beside a name whose letters/numbers do not
+  // cover it. Complete a missing suffix (e.g. a build date like 1017) from the id.
+  if (rawKey && idKey.startsWith(rawKey)) {
+    const missing = idKey.length - rawKey.length
+    const matches = [...id.matchAll(/[\p{L}\p{N}]/gu)]
+    if (missing > 0 && matches.length >= missing) {
+      const start = matches[matches.length - missing].index
+      const suffix = id.slice(start).trim()
+      const candidate = suffix ? `${raw} ${suffix}` : raw
+      if (idKeyOf(candidate).includes(idKey)) return candidate
+    }
+  }
+  return id
+}
+
+function upstreamTagOf(rows) {
+  for (const item of rows) {
+    const tag = String(item?.tag ?? "").trim()
+    if (tag) return tag
+  }
+  return ""
+}
+
+// Magpie only draws its own context badge for >= 1M; below that the plugin has
+// to say the window in its model tag (plain number + K, at most 16 characters).
+function contextTagOf(context) {
+  if (!Number.isFinite(context) || context <= 0 || context >= ONE_MILLION) return ""
+  const thousands = Math.round(context / 1_000)
+  return thousands > 0 ? `${thousands}K` : ""
+}
+
+function clipTag(value) {
+  const text = String(value ?? "").trim()
+  if (text.length <= MODEL_TAG_MAX) return text
+  const limit = MODEL_TAG_MAX - 1
+  let clipped = ""
+  for (const char of text) {
+    if (clipped.length + char.length > limit) break
+    clipped += char
+  }
+  return `${clipped}…`
+}
+
+const CONTEXT_TAG_FRAGMENT_PATTERNS = [
+  /上下文\s*[·•・|:：-]?\s*\d+(?:\.\d+)?\s*[Kk](?![A-Za-z0-9])/gu,
+  /\d+(?:\.\d+)?\s*[Kk]\s*[·•・|]\s*上下文/gu,
+  /\b\d+(?:\.\d+)?\s*[Kk]\b/gu,
+]
+
+// Strip context K tag fragments already present in an upstream tag (e.g.
+// "229K" or "上下文 · 229K") so merging never yields "229K · 229K".
+function stripContextTagFragments(value) {
+  const source = String(value ?? "")
+  let text = source
+  let changed = false
+  for (const pattern of CONTEXT_TAG_FRAGMENT_PATTERNS) {
+    const next = text.replace(pattern, " ")
+    if (next !== text) changed = true
+    text = next
+  }
+  if (!changed) return source.trim()
+  return text
+    .split(/\s*[·•・|]\s*/u)
+    .map((part) => part.replace(/\s+/gu, " ").trim())
+    .filter(Boolean)
+    .join(" · ")
+}
+
+function modelTagOf(context, upstreamTag) {
+  const original = String(upstreamTag ?? "").trim()
+  const contextTag = contextTagOf(context)
+  const rest = Number.isFinite(context) && context > 0 ? stripContextTagFragments(original) : original
+  if (!contextTag) return clipTag(rest)
+  if (!rest) return contextTag
+  const spaced = `${contextTag} · ${rest}`
+  if (spaced.length <= MODEL_TAG_MAX) return spaced
+  const compact = `${contextTag}·${rest}`
+  if (compact.length <= MODEL_TAG_MAX) return compact
+  return clipTag(compact)
 }
 
 export function catalogEntryOf(id, groupRows) {
@@ -143,7 +234,11 @@ export function catalogEntryOf(id, groupRows) {
   const efforts = [...new Set(rows.flatMap((item) => reasoningEffortsOf(item)))]
   const capabilities = capabilitiesOfModel(id)
   const image = capabilities.vision
-  const context = rows.reduce((largest, item) => Math.max(largest, largestContextWindow(item)), 0)
+  const rawContext = rows.reduce((largest, item) => Math.max(largest, largestContextWindow(item)), 0)
+  // Frontend ctxShort renders non-multiples of 1M as 1.0M; cap every >=1M window
+  // at 1,000,000 so all 1M models show the same 1M badge.
+  const context = rawContext >= ONE_MILLION ? ONE_MILLION : rawContext
+  const tag = modelTagOf(context, upstreamTagOf(rows))
   const declaredOutput = rows.reduce((largest, item) => {
     const value = Number(item?.maxTokens)
     return Number.isFinite(value) && value > largest ? Math.trunc(value) : largest
@@ -159,6 +254,7 @@ export function catalogEntryOf(id, groupRows) {
     api: { id, url: BASE_URL, npm: SDK },
     status: "active",
     ...(rate > 0 ? { rate } : {}),
+    ...(tag ? { tag } : {}),
     ...(disabled ? { disabled: true, disabledReason: "上游目录 show:false" } : {}),
     modalities: { input: image ? ["text", "image"] : ["text"], output: ["text"] },
     capabilities: {
@@ -193,7 +289,16 @@ export function entriesById(entries) {
 export function findEntry(entries, requested) {
   const text = String(requested ?? "").trim()
   if (!text) return null
-  return entries.find((entry) => entry.id === text) ?? entries.find((entry) => entry.name === text) ?? null
+  const bare = bareModelId(text)
+  const lower = bare.toLowerCase()
+  const key = idKeyOf(bare)
+  return entries.find((entry) => entry.id === text)
+    ?? entries.find((entry) => entry.id === bare)
+    ?? entries.find((entry) => entry.name === text)
+    ?? entries.find((entry) => String(entry.id ?? "").toLowerCase() === lower)
+    ?? entries.find((entry) => String(entry.name ?? "").toLowerCase() === text.toLowerCase())
+    ?? (key ? entries.find((entry) => idKeyOf(entry.id) === key) ?? entries.find((entry) => idKeyOf(entry.name) === key) : null)
+    ?? null
 }
 
 function bareModelId(value) {
@@ -222,6 +327,14 @@ export function isUnavailableModel(id, unavailable = UNAVAILABLE_MODEL_IDS) {
   })
 }
 
+// Models listed to the host: drop upstream-hidden rows (show:false) and the
+// configured unavailable ids. Never return an empty list: fall back to the raw catalog.
+export function availableEntries(entries, { unavailable = UNAVAILABLE_MODEL_IDS } = {}) {
+  const list = Array.isArray(entries) ? entries : []
+  const filtered = list.filter((entry) => entry && entry.disabled !== true && !isUnavailableModel(entry.id, unavailable))
+  return filtered.length > 0 ? filtered : list
+}
+
 export function entryForRequest(entries, requested, { aliases = MODEL_ALIASES } = {}) {
   const text = String(requested ?? "").trim()
   if (!text) return null
@@ -233,38 +346,50 @@ export function entryForRequest(entries, requested, { aliases = MODEL_ALIASES } 
 }
 
 export function modelKeyOf(value) {
-  return bareModelId(value)
+  return bareModelId(value).trim().toLowerCase()
 }
 
-export function isRequestEcho(upstreamModel, { hostModel = "", entryId = "", echoLabels = ECHO_MODEL_LABELS } = {}) {
+export function publicModelIdOf(value, { aliases = MODEL_ALIASES } = {}) {
+  const text = String(value ?? "").trim()
+  if (!text) return ""
+  const resolved = resolveModelAlias(text, aliases)
+  return bareModelId(resolved).trim()
+}
+
+function echoKeysOf(value) {
+  const text = String(value ?? "").trim()
+  if (!text) return []
+  const bare = bareModelId(text)
+  return [...new Set([text.toLowerCase(), bare.toLowerCase(), idKeyOf(text), idKeyOf(bare)])].filter(Boolean)
+}
+
+export function isRequestEcho(upstreamModel, { hostModel = "", entryId = "", echoLabels = ECHO_MODEL_LABELS, aliases = MODEL_ALIASES } = {}) {
   const upstream = String(upstreamModel ?? "").trim()
   if (!upstream) return true
-  const host = String(hostModel ?? "").trim()
-  const id = String(entryId ?? "").trim()
-  if (host && upstream === host) return true
-  if (id && upstream === id) return true
-  const upstreamKey = modelKeyOf(upstream)
-  if (host && upstreamKey && upstreamKey === modelKeyOf(host)) return true
-  if (id && upstreamKey && upstreamKey === modelKeyOf(id)) return true
-  return Object.prototype.hasOwnProperty.call(echoLabels, upstream)
+  if (Object.prototype.hasOwnProperty.call(echoLabels, upstream)) return true
+  const upstreamKeys = echoKeysOf(upstream)
+  const candidateKeys = new Set([
+    ...echoKeysOf(hostModel),
+    ...echoKeysOf(entryId),
+    ...echoKeysOf(resolveModelAlias(hostModel, aliases)),
+    ...echoKeysOf(resolveModelAlias(entryId, aliases)),
+  ])
+  return upstreamKeys.some((key) => candidateKeys.has(key))
 }
 
 /**
  * Resolve the model value written into the response.
- * Rewrite only request-equivalent echoes and known fake labels; pass unknown upstream
- * values through unchanged so real model swaps stay visible to the host.
+ * Always echo the request's public model id (catalog entry id, prefix stripped);
+ * never pass an upstream raw/internal model id through to the host.
  */
-export function servedModelFor(upstreamModel, { hostModel = "", entryId = "", echoLabels = ECHO_MODEL_LABELS } = {}) {
-  const host = String(hostModel ?? "").trim()
-  const id = String(entryId ?? "").trim()
-  const fallback = host || id
+export function servedModelFor(upstreamModel, { hostModel = "", entryId = "", echoLabels = ECHO_MODEL_LABELS, aliases = MODEL_ALIASES } = {}) {
+  const publicId = publicModelIdOf(entryId, { aliases }) || publicModelIdOf(hostModel, { aliases })
+  if (publicId) return publicId
   const upstream = String(upstreamModel ?? "").trim()
-  if (!upstream) return fallback
-  if (Object.prototype.hasOwnProperty.call(echoLabels, upstream)) {
+  if (upstream && Object.prototype.hasOwnProperty.call(echoLabels, upstream)) {
     const mapped = echoLabels[upstream]
-    return typeof mapped === "string" && mapped ? mapped : fallback
+    if (typeof mapped === "string" && mapped) return mapped
   }
-  if (isRequestEcho(upstream, { hostModel, entryId, echoLabels })) return fallback
   return upstream
 }
 

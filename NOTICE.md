@@ -11,6 +11,8 @@
 
 - 第一轮（2026-12-17）：非流式 `reasoning_content`、模型能力按家族正则、同 id 多行目录聚合、登录页定时器与端口生命周期、非聊天请求超时、SSE 边界解析。
 - 第二轮（2026-12-17）：响应 `model` 回显只重写已知回声、聊天流首包/空闲超时、403 风控/内容过滤/权限分类与中文提示、错误脱敏模块、429/403 按账号冷却与指数退避、目录缓存 last-good 兜底、模型目录单源规则与别名/不可用名单、本机导入续期 single-flight 锁、README/CHANGELOG/NOTICE/doctor/probe 工程文档与脚本。
+- 第三轮（2026-12-18）：上下文 ≥1M 统一显示 1,000,000、不足 1M 写 K tag 并与上游 tag 合并（≤16 字）；显示名补齐公开 id 字母数字；`provider.models` 可用性过滤（disabled / `UNAVAILABLE_MODEL_IDS`，空结果回退完整目录）；响应 `model` 统一回显公开 id、不透传上游 raw id；README 本地 LOGO 与文档/门禁同步。
+- 复核修复（2026-12-18）：上游 tag 先剥离已有上下文 K 片段再合并（代理对安全截断 ≤16 字）；`scripts/check.mjs` 未跟踪门禁改用 `git ls-files --others --exclude-standard` 并显式白名单 `assets/icon.png`。
 
 ## 参考
 

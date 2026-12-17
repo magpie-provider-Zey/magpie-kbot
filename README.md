@@ -1,4 +1,12 @@
+<div align="center">
+
+<img src="assets/icon.png" width="112" alt="夸克 Kbot">
+
 # magpie-kbot
+
+### 把夸克 Kbot 接入 magpie，运行期纯 HTTP：聊天、工具调用、模型目录与额度。
+
+</div>
 
 把夸克 Kbot 接入 magpie，运行期纯 HTTP。provider id 为 `kbot`，当前本地版本为 0.3.12 的打磨副本。
 
@@ -25,24 +33,28 @@ magpie plugin add github:baijiu666/magpie-kbot
 - 浏览器登录（本地扫码/手机号短信页）、从本机导入、导出账号。
 - 聊天流首包 60 秒、空闲 120 秒超时；429/403 风控按账号冷却与指数退避。
 - 403 错误按风控/内容过滤/权限分类并给中文 hint；错误文本统一脱敏。
-- 响应 `model` 只重写请求等价回声与已知假标签，未知上游值原样透传，保留真实换模型证据。
+- 响应 `model`（流式每帧、收尾 usage 帧与非流式 JSON）统一回写为请求的公开模型 id（目录 id，去 `kbot/` 前缀，大小写/显示名/别名等价），不透传上游 raw id。
 
 ## 模型目录
 
 目录由上游 `GET /harness/models` 运行时拉取；同 id 重复行聚合（上下文/输出取最大、推理档位并集、名称取首个非占位）。能力按家族匹配，新增日期后缀自动继承。
 
-| 模型 id | 显示名 | 上下文 | 输出上限 | 能力与特例 |
-|---|---|---:|---:|---|
-| `qwen3.8-flash` | Qwen3.8-Flash | 1,000,000 | 128,000 | 推理（low/medium/xhigh）、工具、图片 |
-| `qwen3.8-max` | Qwen3.8-Max | 1,000,000 | 65,536 | 推理、工具、图片；输出上限按实测 64K 截断 |
-| `deepseek-v4-pro` | DeepSeek-V4-Pro | 1,000,000 | 384,000 | 推理（high/max）、工具；实测到 32K |
-| `deepseek-v4.1-flash-1017` | DeepSeek-v4.1-flash | 1,000,000 | 384,000 | 推理（low/high/max）、工具、图片 |
-| `glm-5.3` | glm-5.3 | 1,048,576 | 131,072 | 推理（low/high/max）、工具；不支持图片 |
-| `kimi-k2.7-code` | kimi-k2.7-code | 229,376 | 16,384 | 工具、图片；`tool_choice=required` 归一为 `auto` |
-| `MiniMax-M2.5` | MiniMax-M2.5 | 196,608 | 32,768 | 工具；对象形式 `tool_choice` 归一为 `required` |
+- 上下文显示：真实上下文 ≥ 1,000,000 的模型 `limit.context` 统一写 1,000,000，前端显示 1M；不足 1M 保留真实值并写模型 `tag`（`Math.round(context/1000)+"K"`，如 `229K`、`197K`）。上游 tag 里已有的上下文 K 片段（如 `229K`、`上下文 · 229K`）先剥离，其余 tag 合并为 `K · 原tag` 并按代理对安全截断到 16 字以内；1M 模型不加上下文 tag，保留上游非上下文 tag。
+- 显示名包含公开 id 的字母数字（与前端 `rawId` 规则一致）；上游名称缺少的日期后缀自动补齐（如 `DeepSeek-v4.1-flash 1017`）。
+- 目录只列可用模型：剔除上游 `show:false`（`disabled`）与 `UNAVAILABLE_MODEL_IDS`；过滤结果为空时回退完整原目录；上游没有逐模型权限/套餐字段，当前 7 个模型实测全部可调用；不贴可用性标签。
+
+| 模型 id | 显示名 | 上下文 | tag | 输出上限 | 能力与特例 |
+|---|---|---:|---|---:|---|
+| `qwen3.8-flash` | Qwen3.8-Flash | 1,000,000 | — | 128,000 | 推理（low/medium/xhigh）、工具、图片 |
+| `qwen3.8-max` | Qwen3.8-Max | 1,000,000 | — | 65,536 | 推理、工具、图片；输出上限按实测 64K 截断 |
+| `deepseek-v4-pro` | DeepSeek-V4-Pro | 1,000,000 | — | 384,000 | 推理（high/max）、工具；实测到 32K |
+| `deepseek-v4.1-flash-1017` | DeepSeek-v4.1-flash 1017 | 1,000,000 | — | 384,000 | 推理（low/high/max）、工具、图片 |
+| `glm-5.3` | glm-5.3 | 1,000,000 | — | 131,072 | 推理（low/high/max）、工具；不支持图片 |
+| `kimi-k2.7-code` | kimi-k2.7-code | 229,376 | 229K | 16,384 | 工具、图片；`tool_choice=required` 归一为 `auto` |
+| `MiniMax-M2.5` | MiniMax-M2.5 | 196,608 | 197K | 32,768 | 工具；对象形式 `tool_choice` 归一为 `required` |
 
 - 模型家族规则、能力、输出上限、`tool_choice` 特例、别名表（`MODEL_ALIASES`）与不可用名单（`UNAVAILABLE_MODEL_IDS`）集中在 `src/models.mjs`，`chat.mjs` 不重复定义。
-- 未知模型 id 与目录 `disabled: true` 的模型原样交上游判定；默认别名与不可用名单为空。
+- 目录外模型 id 与 `disabled` 模型的请求仍原样交上游判定；可用性过滤只作用于 `provider.models` 列表。默认别名与不可用名单为空。
 - 响应 `model` 回显规则见 `docs/protocol.md`。
 
 ## 文件对照
@@ -71,6 +83,7 @@ magpie plugin add github:baijiu666/magpie-kbot
 | `tests/` | `node --test` 单元、契约、属性与工程测试 |
 | `docs/protocol.md` / `docs/parity.md` | 行为契约、错误/超时/冷却/续期说明与 11 维对齐 |
 | `docs/reverse/kbot/` | 逆向协议、端点与脱敏抓包 |
+| `assets/icon.png` | 本地 LOGO（README 顶部引用，由 `package.json` 的 `magpie.icon` 解码） |
 
 ## 命令
 

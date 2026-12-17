@@ -49,10 +49,10 @@ HTTP 200 但响应体或 SSE 帧是业务错误时按语义转码，文案取上
 
 ## 响应 model 回显
 
-- 读取上游帧的 `model`；响应流式每帧与非流式 `model` 都按同一规则解析（`src/models.mjs` 的 `servedModelFor`）。
-- 重写条件：上游 `model` 为空；与请求的宿主模型名或 entry id 相等；去掉 `kbot/` 前缀后等价；或命中已知假标签表 `ECHO_MODEL_LABELS`（当前为空）。
-- 其余未知上游值原样写入响应，保留真实换模型证据，不掩盖 swapped。
-- 上游没有任何 `model` 字段时回退为宿主请求名。
+- 响应流式每帧（含收尾 usage 帧）与非流式 JSON 的 `model` 统一写请求的公开模型 id（`src/models.mjs` 的 `servedModelFor`）；上游帧的 `model` 不再透传到响应。
+- 公开 id 解析：去掉 `kbot/` 前缀，按大小写不敏感把显示名、别名（`MODEL_ALIASES`）、`api.id` 等价值映射到目录条目的 `id`；目录外请求用去前缀后的请求 id。
+- 上游返回 raw/内部 id、大小写变体或中途换 model 都不泄漏；同一响应所有流式帧与收尾 usage 帧的 `model` 一致。
+- `ECHO_MODEL_LABELS` 仅在拿不到公开 id 时作兜底（当前为空）；有公开 id 时不覆盖公开 id。
 
 ## 冷却、退避与节流
 
@@ -75,7 +75,10 @@ HTTP 200 但响应体或 SSE 帧是业务错误时按语义转码，文案取上
 - last-good 兜底：已有旧条目且距离上次成功不超过 `TTL + 300 秒` 时，加载失败返回旧值并带 `stale: true`（及 `staleAt`），短时兜底；首次冷启动失败或超过兜底窗口才抛错。
 - 模型目录单源：`src/models.mjs` 的 `MODEL_FAMILY_RULES` 同时派生视觉、工具调用、实测输出上限与 `tool_choice` 特例；`chat.mjs` 不重复定义。
 - `MODEL_ALIASES` 与 `UNAVAILABLE_MODEL_IDS` 是预留配置点，当前为空；别名在 `entryForRequest` 解析，不可用名单在 `chatResponse` 本地返回 404。
-- 未知模型 id 与目录中 `disabled: true` 的模型都原样交上游判定，不本地拦截；目录条目的 `disabled` 仅作展示标记。
+- `provider.models` 只列可用模型：剔除上游 `show:false`（目录条目 `disabled: true`）与 `UNAVAILABLE_MODEL_IDS` 命中的条目；过滤结果为空时回退完整原目录，避免把列表清空。上游 `/harness/models` 没有逐模型权限/套餐字段（`data.tiers=[]`），额度接口只给 `member_type`/`member_name`，当前 7 个模型实测全部可调用；不添加可用性标签。
+- 上下文显示：真实上下文 ≥ 1,000,000 的模型 `limit.context` 统一写 1,000,000（前端 `ctxShort` 显示 1M）；不足 1M 保留真实值并写模型 `tag`（`Math.round(context/1000)+"K"`）。上游 tag 里已有的上下文 K 片段（如 `229K`、`上下文 · 229K`）先剥离，其余 tag 合并为 `K · 原tag` 并按代理对安全截断到 16 字以内；1M 模型不加上下文 tag，保留上游非上下文 tag；上下文缺失不写上下文 tag。
+- 显示名包含公开 id 的字母数字（前端 `rawId` 规则），缺失后缀自动补齐（如 `deepseek-v4.1-flash-1017` → `DeepSeek-v4.1-flash 1017`）。
+- 未知模型 id 与目录中 `disabled: true` 的模型请求仍原样交上游判定，不本地拦截；可用性过滤只作用于 `provider.models` 列表。
 
 ## 续期契约与并发锁
 
@@ -93,4 +96,4 @@ HTTP 200 但响应体或 SSE 帧是业务错误时按语义转码，文案取上
 
 ## 测试
 
-`node --test` 覆盖：首帧错误转码与原文、首帧成功后回放与后续帧错误、非 2xx 原对象透传（401 裸/有证据、402、403 分类、429 Retry-After、5xx HTML）、无 usage 省略、disabled/未知模型交上游、响应 model 回显与未知值透传、reasoning 双写、403 分类与 hint、脱敏、聊天流首包/空闲超时、429/403 冷却与恢复、目录 last-good 兜底、家族单源规则与别名/不可用名单、续期 single-flight、doctor/probe 脚本。
+`node --test` 覆盖：首帧错误转码与原文、首帧成功后回放与后续帧错误、非 2xx 原对象透传（401 裸/有证据、402、403 分类、429 Retry-After、5xx HTML）、无 usage 省略、disabled/未知模型交上游、响应 model 统一回显公开 id（含显示名/大小写/前缀/别名、流式各帧与收尾 usage 帧一致、raw id 不泄漏）、上下文 ≥1M 归一与 <1M K tag（含已有上下文 K 片段剥离、上游 tag 合并、16 字上限与代理对安全截断）、显示名包含公开 id 字母数字、可用性过滤与空结果回退、check 未跟踪文件门禁（白名单 `assets/icon.png`，抓目录/含空格/非 JS 文件）、reasoning 双写、403 分类与 hint、脱敏、聊天流首包/空闲超时、429/403 冷却与恢复、目录 last-good 兜底、家族单源规则与别名/不可用名单、续期 single-flight、doctor/probe 脚本。

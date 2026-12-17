@@ -3,7 +3,7 @@ import { chatResponse } from "./src/chat.mjs"
 import { EXPORT_ACTION, exportAccountsAction, withExportAction } from "./src/export-accounts.mjs"
 import { listModels, readUsage } from "./src/harness.mjs"
 import { BASE_URL, FIRST_LINE, META, PROVIDER, PROVIDERS, SDK } from "./src/manifest.mjs"
-import { createCatalogCache, entriesById, entryForRequest, normalizeCatalog } from "./src/models.mjs"
+import { availableEntries, createCatalogCache, entriesById, entryForRequest, normalizeCatalog } from "./src/models.mjs"
 import { errorResponse } from "./src/protocol.mjs"
 import { planOf, quotaWindowsOf } from "./src/quota.mjs"
 import { redactText } from "./src/redact.mjs"
@@ -286,7 +286,7 @@ export const KbotPlugin = async (_input = {}, options = {}) => {
       async models(_provider, { auth } = {}) {
         const credential = credentialOf(auth)
         if (!credential) throw new Error("未登录，无法读取上游模型目录")
-        return entriesById(await catalogFor(credential))
+        return entriesById(availableEntries(await catalogFor(credential)))
       },
     },
   }

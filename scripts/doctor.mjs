@@ -125,7 +125,15 @@ export async function runDoctor({
       add(models.toolChoicePolicyOf("kimi-k2.7-code-1214").noRequired === true, "kimi 家族 noRequired 规则存在", "单源特例缺失")
       add(models.toolChoicePolicyOf("MiniMax-M2.5-highspeed").namedAsRequired === true, "MiniMax 家族 namedAsRequired 规则存在", "单源特例缺失")
       add(models.isUnavailableModel("anything") === false, "默认不可用名单为空", "默认名单不应拦截模型")
-      add(models.servedModelFor("other-real-model", { hostModel: "kbot/requested", entryId: "requested" }) === "other-real-model", "未知上游 model 原样透传", "不得掩盖真实换模型")
+      add(models.servedModelFor("other-real-model", { hostModel: "kbot/requested", entryId: "requested" }) === "requested", "响应 model 统一回显公开 id，不泄漏上游 raw id", "不得透传未知上游值")
+      const glm = entries.find((entry) => entry.id === "glm-5.3")
+      add(glm?.limit?.context === 1_000_000, "≥1M 上下文统一写 1,000,000", `glm-5.3 上下文 ${glm?.limit?.context}`)
+      add(entries.find((entry) => entry.id === "kimi-k2.7-code")?.tag === "229K", "不足 1M 模型写 K tag（229K）", "上下文不足 1M 时前端不画徽章")
+      add(entries.find((entry) => entry.id === "MiniMax-M2.5")?.tag === "197K", "不足 1M 模型写 K tag（197K）", "上下文不足 1M 时前端不画徽章")
+      add(entries.every((entry) => entry.tag === undefined || entry.tag.length <= 16), "模型 tag 不超过 16 字", "前端 modelTag 只显示 16 字")
+      const idKey = (value) => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+      add(entries.every((entry) => idKey(entry.name).includes(idKey(entry.id))), "显示名包含公开 id 字母数字", "否则前端会在名称旁露出 id")
+      add(models.availableEntries(entries.map((entry) => ({ ...entry, disabled: true }))).length === entries.length, "可用性过滤为空时回退完整目录", "不得把模型列表清空")
     } catch (error) {
       add(false, "目录与单源规则可加载", String(error?.message ?? error))
     }

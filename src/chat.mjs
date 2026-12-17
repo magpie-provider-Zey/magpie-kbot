@@ -224,11 +224,6 @@ function finishOf(frame) {
   return reason && reason !== "null" ? reason : null
 }
 
-function frameModelOf(frame) {
-  const value = frame?.model
-  return typeof value === "string" ? value.trim() : ""
-}
-
 function accountKeyOf(account) {
   return String(account?.utdId ?? account?.userId ?? "anonymous").trim() || "anonymous"
 }
@@ -314,7 +309,6 @@ export async function chatResponse({
   if (body?.stream === false || body?.stream === undefined) {
     let text = ""
     let reasoningContent = ""
-    let servedModel = null
     const toolCalls = []
     let finishReason = null
     let usage = null
@@ -325,8 +319,6 @@ export async function chatResponse({
         firstByteTimeoutMs,
         idleTimeoutMs,
         onFrame(frame) {
-          const upstreamModel = frameModelOf(frame)
-          if (upstreamModel) servedModel = upstreamModel
           const delta = deltaOf(frame)
           if (typeof delta?.content === "string") text += delta.content
           if (typeof delta?.reasoning_content === "string") reasoningContent += delta.reasoning_content
@@ -341,7 +333,7 @@ export async function chatResponse({
     }
     gate?.noteSuccess?.(gateKey)
     const calls = sanitizeToolCalls(toolCalls, completionId)
-    const responseModel = servedModelFor(servedModel, { hostModel, entryId: model })
+    const responseModel = servedModelFor("", { hostModel, entryId: model })
     return new Response(JSON.stringify(jsonCompletion(completionId, responseModel, text, { toolCalls: calls, usage, finishReason, reasoningContent })), {
       status: 200,
       headers: { "content-type": "application/json; charset=utf-8" },
@@ -378,15 +370,13 @@ export async function chatResponse({
   }
   gate?.noteSuccess?.(gateKey)
   const encoder = new TextEncoder()
+  const responseModel = servedModelFor("", { hostModel, entryId: model })
   const stream = new ReadableStream({
     async start(controller) {
       const push = (value) => controller.enqueue(encoder.encode(value))
       let finishReason = null
       let usage = null
-      let responseModel = servedModelFor(frameModelOf(first.frame), { hostModel, entryId: model })
       const consume = (frame) => {
-        const upstreamModel = frameModelOf(frame)
-        if (upstreamModel) responseModel = servedModelFor(upstreamModel, { hostModel, entryId: model })
         const delta = deltaOf(frame)
         if (delta && (delta.content !== undefined || delta.reasoning_content !== undefined || delta.tool_calls !== undefined || delta.role !== undefined)) {
           const outDelta = typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0

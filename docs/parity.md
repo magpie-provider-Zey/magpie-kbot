@@ -10,7 +10,7 @@
 | 历史与上下文 | 客户端发全文，服务端自行裁剪 | 原样转发宿主 `messages` | 已对齐 |
 | 附件 | 图片走 `image_url`；文件由客户端上传 | 图片原样转发；文件按宿主拍平规则处理 | 宿主限制：宿主不传文件内容 |
 | thinking | `delta.reasoning_content` 流式输出 | 原样转发 `reasoning_content`，并在流式 delta 与非流式 message 双写 `reasoning` | 已对齐 |
-| 模型目录 | 8 行、7 个 id，含多档上下文、推理档位、列表价 | 运行时拉取，多档取最大，去重后 7 条；能力/输出上限/`tool_choice` 特例按家族从 `MODEL_FAMILY_RULES` 单源导出；目录缓存失败保留 last-good 快照短时兜底；预留别名与不可用名单（当前为空） | 已对齐 |
+| 模型目录 | 8 行、7 个 id，含多档上下文、推理档位、列表价 | 运行时拉取，多档取最大，去重后 7 条；真实上下文 ≥1M 统一写 1,000,000，不足 1M 保留真实值并写 K tag（先剥离已有上下文 K 片段再合并其它 tag，≤16 字，代理对安全）；显示名补齐公开 id 字母数字；能力/输出上限/`tool_choice` 特例按家族从 `MODEL_FAMILY_RULES` 单源导出；目录缓存失败保留 last-good 快照短时兜底；`provider.models` 剔除 disabled 与不可用名单，过滤为空回退完整目录；预留别名与不可用名单（当前为空） | 已对齐 |
 | 额度 | 三窗口均给 limit/remaining/used；`five_hours` 耗尽后上游阻断请求（`docs/reverse/kbot/protocol.md` §6） | 只用 `five_hours` 与 `week` 两池：上游把 `week.used` 与 `month.used` 报成同一值（`captures/quota.json` 均为 `13.33`），月度窗口与 7 天窗口分子重复、只差分母，卡片上两行容易被读成算错，因此去掉月度窗口；5 小时与 7 天已覆盖短长两个周期。按 8.2 判定表逐池判：有总量画条（`used > 0` 才给 `marker`）；无总量有剩余给余额窗口（`balance` + 纯数字 `balanceText`）；总量 0 / 负值 / 字段缺失给文字窗口。两个窗口同单位，都不写 `pool`：宿主把 `pool` 当作共用一份额度的模型组，会给它画组标签「积分」并重排整个账号的窗口。不写 `aside`（8.4 第 9 条：窗口耗尽会阻断请求，不能标附属）；两池都不存在时用 `current_credits` 兜底成余额窗口 | 已对齐 |
 | 错误与重试 | `NEED_LOGIN` / 限流 / 额度 / 参数错误；非 2xx 原状态原对象 | 非 2xx 原状态码、正文、content-type、Retry-After 透传；401 有登录证据才 expired、裸 401 不写头、402 kept、403 按风控/内容过滤/权限分类并给中文 hint、404/429/5xx 保留原状态；错误文本脱敏；429/403 风控按账号冷却与指数退避；聊天流首包 60 秒/空闲 120 秒超时；200 业务错误按语义转码并用上游原文；流式首帧预读（`docs/protocol.md`） | 已对齐 |
 | 会话管理 | 新建、改名、删除在客户端 | 插件不实现 | 不适用 |
@@ -32,7 +32,7 @@
 
 - 模型 `cost` 与 `rate` 不写：上游只给积分计费与人民币列表价，没有倍率字段；host 要求美元/1M。实测积分表见 `docs/reverse/kbot/protocol.md` 第 6 节。
 - 浏览器登录账号不自动续期（`refresh: ""`、`expires: 0`）；本机导入账号的续期只重读本机日志。上游仓库已 404，本地冻结维护。
-- 响应 `model` 回显只重写请求等价回声与已知假标签，未知上游值原样透传，不掩盖真实换模型。
+- 响应 `model` 回显统一写请求的公开模型 id，不透传上游 raw id 或真实换模型值；上游换模型只能从内容/计费侧观察，响应 model 不再暴露。
 - 冷却阈值、首包/空闲超时与 `probe-live` 只在离线假 fetch 下验证，未对真实上游长时压测。
 - glm-5.3 不接受图片：data URI 静默零输出，远程 URL 返回 `LLM_BAD_REQUEST`。`input.image` 写 false。
 - 工具调用走原生形态：7 个模型实测通过；`kimi-k2.7-code` 的 `required` 归一为 `auto`，`MiniMax-M2.5` 的对象形式归一为 `required`。没有服务端 `tool_call` 事件，不做提示词模拟。

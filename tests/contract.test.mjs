@@ -1,6 +1,10 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 
 import { KbotPlugin, _internal } from "../index.mjs"
 import { uopSign } from "../src/signer.mjs"
@@ -100,13 +104,18 @@ test("工程入口与文档齐全：scripts、NOTICE、README 模型表与命令
   assert.equal(pkg.scripts.check, "node scripts/check.mjs .")
   assert.equal(pkg.scripts.doctor, "node scripts/doctor.mjs .")
   assert.ok(pkg.scripts.probe)
-  for (const file of ["NOTICE.md", "scripts/doctor.mjs", "scripts/probe-live.mjs", "src/redact.mjs", "src/request-gate.mjs", "src/refresh-lock.mjs"]) {
+  for (const file of ["NOTICE.md", "scripts/doctor.mjs", "scripts/probe-live.mjs", "src/redact.mjs", "src/request-gate.mjs", "src/refresh-lock.mjs", "assets/icon.png"]) {
     assert.equal(existsSync(new URL(`../${file}`, import.meta.url)), true, file)
   }
+  assert.ok(pkg.files.includes("assets"))
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8")
+  assert.match(readme, /assets\/icon\.png/)
   for (const id of ["qwen3.8-flash", "qwen3.8-max", "deepseek-v4-pro", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k2.7-code", "MiniMax-M2.5"]) {
     assert.ok(readme.includes(id), id)
   }
+  assert.match(readme, /DeepSeek-v4\.1-flash 1017/)
+  assert.match(readme, /\| 229K \|/)
+  assert.match(readme, /\| 197K \|/)
   assert.match(readme, /node --test/)
   assert.match(readme, /scripts\/doctor\.mjs/)
   assert.match(readme, /scripts\/probe-live\.mjs/)
@@ -136,9 +145,57 @@ test("模型特例与能力规则不在 chat.mjs 重复定义", () => {
   assert.match(models, /MODEL_FAMILY_RULES/)
   assert.match(models, /MODEL_ALIASES/)
   assert.match(models, /UNAVAILABLE_MODEL_IDS/)
+  assert.match(models, /availableEntries/)
+  assert.match(models, /idKeyOf/)
 })
 
 test("docs/parity.md 同步 last-good、403 分类、冷却与回显限制", () => {
   const parity = readFileSync(new URL("../docs/parity.md", import.meta.url), "utf8")
   for (const keyword of ["last-good", "风控", "回显", "冷却"]) assert.ok(parity.includes(keyword), keyword)
+})
+
+test("check 未跟踪文件门禁：白名单 assets/icon.png，抓未跟踪目录、含空格与非 JS 文件", (t) => {
+  try {
+    execFileSync("git", ["--version"], { stdio: "ignore" })
+  } catch {
+    t.skip("git 不可用")
+    return
+  }
+  const dir = mkdtempSync(join(tmpdir(), "magpie-kbot-check-"))
+  const configDir = mkdtempSync(join(tmpdir(), "magpie-kbot-gitconfig-"))
+  const checkScript = fileURLToPath(new URL("../scripts/check.mjs", import.meta.url))
+  const emptyConfig = join(configDir, "empty-gitconfig")
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_NOSYSTEM: "1" }
+  const runCheck = () => {
+    try {
+      return { code: 0, out: execFileSync(process.execPath, [checkScript, dir], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] }) }
+    } catch (error) {
+      return { code: error.status ?? -1, out: `${error.stdout ?? ""}${error.stderr ?? ""}` }
+    }
+  }
+  try {
+    writeFileSync(emptyConfig, "")
+    execFileSync("git", ["init", "-q"], { cwd: dir, env, stdio: "ignore" })
+    mkdirSync(join(dir, "assets"), { recursive: true })
+    writeFileSync(join(dir, "assets", "icon.png"), "png")
+    mkdirSync(join(dir, "new dir"), { recursive: true })
+    writeFileSync(join(dir, "new dir", "nested.mjs"), "export {}\n")
+    writeFileSync(join(dir, "plain.md"), "# notes\n")
+    writeFileSync(join(dir, "with space.txt"), "x")
+    const caught = runCheck()
+    assert.equal(caught.code, 1)
+    assert.match(caught.out, /✗ 无未跟踪文件（白名单：assets\/icon\.png）/)
+    assert.match(caught.out, /new dir[\\/]nested\.mjs/)
+    assert.match(caught.out, /plain\.md/)
+    assert.match(caught.out, /with space\.txt/)
+    assert.equal(caught.out.includes("提交前先 git add：assets/icon.png"), false)
+    rmSync(join(dir, "new dir"), { recursive: true, force: true })
+    rmSync(join(dir, "plain.md"), { force: true })
+    rmSync(join(dir, "with space.txt"), { force: true })
+    const allowed = runCheck()
+    assert.match(allowed.out, /✓ 无未跟踪文件（白名单：assets\/icon\.png）/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(configDir, { recursive: true, force: true })
+  }
 })

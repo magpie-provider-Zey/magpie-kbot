@@ -44,7 +44,7 @@ test("不变量 1：聊天请求体始终扁平，request_id 等于 turn_id", ()
   }
 })
 
-test("不变量 2：目录条目 id 唯一，同 id 重复行上下文与输出取最大", () => {
+test("不变量 2：目录条目 id 唯一，上下文取最大并统一 ≥1M 显示值，不足 1M 写 K tag", () => {
   const random = randomGenerator(0x5e6f7a8b)
   for (let index = 0; index < CASES; index += 1) {
     const familyCount = 1 + randomInt(random, 4)
@@ -79,8 +79,15 @@ test("不变量 2：目录条目 id 唯一，同 id 重复行上下文与输出�
     for (const entry of entries) {
       const want = expected.get(entry.id)
       assert.ok(want)
-      assert.equal(entry.limit.context, want.context)
+      const shownContext = want.context >= 1_000_000 ? 1_000_000 : want.context
+      assert.equal(entry.limit.context, shownContext)
       assert.equal(entry.limit.output, want.output)
+      if (shownContext > 0 && shownContext < 1_000_000) {
+        assert.equal(entry.tag, `${Math.round(shownContext / 1000)}K`)
+      } else {
+        assert.equal(entry.tag, undefined)
+      }
+      if (entry.tag !== undefined) assert.ok(entry.tag.length <= 16)
     }
   }
 })
@@ -244,17 +251,19 @@ test("不变量 7：家族能力与 tool_choice 特例只从 MODEL_FAMILY_RULES 
   }
 })
 
-test("不变量 8：响应 model 只重写请求等价回声，未知值始终原样透传", () => {
+test("不变量 8：响应 model 始终回显请求的公开模型 id，不透传上游 raw 值", () => {
   const random = randomGenerator(0x4e5f6a7b)
   for (let index = 0; index < CASES; index += 1) {
     const entryId = `model-${randomInt(random, 50)}`
     const hostModel = random() > 0.5 ? `kbot/${entryId}` : entryId
-    const unknown = `other-${randomInt(random, 100000)}`
-    assert.equal(servedModelFor(unknown, { hostModel, entryId }), unknown)
-    assert.equal(servedModelFor(entryId, { hostModel, entryId }), hostModel)
-    assert.equal(servedModelFor(hostModel, { hostModel, entryId }), hostModel)
-    assert.equal(servedModelFor("", { hostModel, entryId }), hostModel)
-    assert.equal(servedModelFor(undefined, { hostModel, entryId }), hostModel)
+    const unknown = `raw-${randomInt(random, 100000)}`
+    const displayName = `Model ${entryId}`
+    assert.equal(servedModelFor(unknown, { hostModel, entryId }), entryId)
+    assert.equal(servedModelFor(entryId, { hostModel, entryId }), entryId)
+    assert.equal(servedModelFor(hostModel, { hostModel, entryId }), entryId)
+    assert.equal(servedModelFor("", { hostModel, entryId }), entryId)
+    assert.equal(servedModelFor(undefined, { hostModel, entryId }), entryId)
+    assert.equal(servedModelFor(displayName, { hostModel, entryId }), entryId)
   }
 })
 

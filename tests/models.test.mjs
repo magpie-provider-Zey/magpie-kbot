@@ -10,14 +10,17 @@ import {
   TOOLCALL_MODEL_PATTERNS,
   UNAVAILABLE_MODEL_IDS,
   VISION_MODEL_PATTERNS,
+  availableEntries,
   capabilitiesOfModel,
   catalogEntryOf,
   createCatalogCache,
   entryForRequest,
   findEntry,
+  idKeyOf,
   isRequestEcho,
   isUnavailableModel,
   normalizeCatalog,
+  publicModelIdOf,
   resolveModelAlias,
   servedModelFor,
   toolChoicePolicyOf,
@@ -45,15 +48,97 @@ test("同名占位行不覆盖真实名称", () => {
   assert.equal(entries.find((entry) => entry.id === "qwen3.8-flash").name, "Qwen3.8-Flash")
 })
 
-test("上下文取最大档，输出取接口 maxTokens", () => {
+test("上下文取最大档，≥1M 统一写 1,000,000，输出取接口 maxTokens", () => {
   const entries = normalizeCatalog(capture.data.models)
   const flash = entries.find((entry) => entry.id === "qwen3.8-flash")
   assert.equal(flash.limit.context, 1000000)
   assert.equal(flash.limit.output, 128000)
   const glm = entries.find((entry) => entry.id === "glm-5.3")
-  assert.equal(glm.limit.context, 1048576)
+  assert.equal(glm.limit.context, 1000000)
   assert.equal(glm.limit.output, 131072)
   assert.equal(entries.find((entry) => entry.id === "qwen3.8-max").limit.output, 65536)
+})
+
+test("满 1M 不写上下文 tag；不足 1M 保留真实上下文并写 K tag", () => {
+  const entries = normalizeCatalog(capture.data.models)
+  for (const id of ["qwen3.8-flash", "qwen3.8-max", "deepseek-v4-pro", "deepseek-v4.1-flash-1017", "glm-5.3"]) {
+    const entry = entries.find((item) => item.id === id)
+    assert.equal(entry.limit.context, 1_000_000, id)
+    assert.equal(entry.tag, undefined, id)
+  }
+  const kimi = entries.find((entry) => entry.id === "kimi-k2.7-code")
+  assert.equal(kimi.limit.context, 229376)
+  assert.equal(kimi.tag, "229K")
+  const minimax = entries.find((entry) => entry.id === "MiniMax-M2.5")
+  assert.equal(minimax.limit.context, 196608)
+  assert.equal(minimax.tag, "197K")
+  for (const entry of entries) {
+    if (entry.tag !== undefined) assert.ok(entry.tag.length <= 16, entry.id)
+  }
+})
+
+test("上游已有 tag 时与上下文 K tag 合并，总长不超过 16 字", () => {
+  const merged = catalogEntryOf("m-small", [{ model: "m-small", name: "m-small", contextWindow: 229376, tag: " 新模型 " }])
+  assert.equal(merged.tag, "229K · 新模型")
+  assert.ok(merged.tag.length <= 16)
+  const longTag = catalogEntryOf("m-long", [{ model: "m-long", name: "m-long", contextWindow: 196608, tag: "VeryLongUpstreamTag" }])
+  assert.ok(longTag.tag.length <= 16)
+  assert.ok(longTag.tag.startsWith("197K"))
+  assert.match(longTag.tag, /…$/)
+  const big = catalogEntryOf("m-big", [{ model: "m-big", name: "m-big", contextWindow: 1048576, tag: "Pro" }])
+  assert.equal(big.limit.context, 1_000_000)
+  assert.equal(big.tag, "Pro")
+  const missingContext = catalogEntryOf("m-unknown", [{ model: "m-unknown", name: "m-unknown" }])
+  assert.equal(missingContext.limit, undefined)
+  assert.equal(missingContext.tag, undefined)
+})
+
+test("已有上下文 K tag 片段先剥离，不出现 229K · 229K", () => {
+  const cases = [
+    ["229K", "229K"],
+    ["上下文 · 229K", "229K"],
+    ["上下文·229K", "229K"],
+    ["上下文 229K", "229K"],
+    ["229K · 上下文", "229K"],
+    ["229K · 新模型", "229K · 新模型"],
+    ["新模型 · 229K", "229K · 新模型"],
+    ["上下文 · 229K · 新模型", "229K · 新模型"],
+    ["新模型 · 上下文 · 229K", "229K · 新模型"],
+    ["229K 新模型", "229K · 新模型"],
+    ["免费 · 229K · 限时", "229K · 免费 · 限时"],
+  ]
+  for (const [upstream, expected] of cases) {
+    const entry = catalogEntryOf("m-dup", [{ model: "m-dup", name: "m-dup", contextWindow: 229376, tag: upstream }])
+    assert.equal(entry.tag, expected, upstream)
+    assert.ok(entry.tag.length <= 16, upstream)
+    assert.equal(entry.tag.includes("229K · 229K"), false, upstream)
+  }
+  const stale = catalogEntryOf("m-stale", [{ model: "m-stale", name: "m-stale", contextWindow: 196608, tag: "上下文 · 229K" }])
+  assert.equal(stale.tag, "197K")
+})
+
+test("代理对安全截断：不超过 16 字且不留孤立代理项", () => {
+  const emojiTag = `a${"🎨".repeat(10)}`
+  for (const contextWindow of [196608, 1048576]) {
+    const entry = catalogEntryOf("m-emoji", [{ model: "m-emoji", name: "m-emoji", contextWindow, tag: emojiTag }])
+    assert.ok(entry.tag.length <= 16, `${contextWindow}:${entry.tag.length}`)
+    assert.equal(entry.tag.endsWith("…"), true)
+    assert.equal(entry.tag.isWellFormed(), true)
+    assert.equal(/[\uD800-\uDFFF]/.test(entry.tag.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "")), false)
+  }
+  const merged = catalogEntryOf("m-emoji-merged", [{ model: "m-emoji-merged", name: "m-emoji-merged", contextWindow: 229376, tag: "🎨".repeat(8) }])
+  assert.ok(merged.tag.length <= 16)
+  assert.equal(merged.tag.startsWith("229K·"), true)
+  assert.equal(merged.tag.isWellFormed(), true)
+})
+
+test("显示名包含公开 id 的字母数字，缺失日期后缀自动补齐", () => {
+  const entries = normalizeCatalog(capture.data.models)
+  for (const entry of entries) assert.ok(idKeyOf(entry.name).includes(idKeyOf(entry.id)), entry.id)
+  const deepseek = entries.find((entry) => entry.id === "deepseek-v4.1-flash-1017")
+  assert.equal(deepseek.name, "DeepSeek-v4.1-flash 1017")
+  const synthetic = catalogEntryOf("deepseek-v4.1-flash-1214", [{ model: "deepseek-v4.1-flash-1214", name: "DeepSeek-v4.1-flash" }])
+  assert.equal(synthetic.name, "DeepSeek-v4.1-flash 1214")
 })
 
 test("视觉与推理能力按实测写入", () => {
@@ -116,30 +201,53 @@ test("同 id 多行聚合：上下文与 maxTokens 取最大、档位并集、de
   assert.equal(entry.limit.output, 900)
   assert.deepEqual(Object.keys(entry.variants), ["low", "high"])
   assert.equal(entry.capabilities.reasoning, true)
-  const reversed = catalogEntryOf("dup2", [
-    { model: "dup2", name: "Real", contextWindow: 8000, contextWindowList: [{ value: 20000 }], maxTokens: 100 },
-    { model: "dup2", name: "Other", contextWindow: 3000, maxTokens: 4000, deepThinking: true, reasoningEffortList: [{ value: "max" }] },
+  const reversed = catalogEntryOf("real-model-2", [
+    { model: "real-model-2", name: "Real", contextWindow: 8000, contextWindowList: [{ value: 20000 }], maxTokens: 100 },
+    { model: "real-model-2", name: "Other", contextWindow: 3000, maxTokens: 4000, deepThinking: true, reasoningEffortList: [{ value: "max" }] },
   ])
-  assert.equal(reversed.name, "Real")
+  assert.equal(reversed.name, "Real model-2")
   assert.equal(reversed.limit.context, 20000)
   assert.equal(reversed.limit.output, 4000)
   assert.equal(reversed.capabilities.reasoning, true)
   assert.deepEqual(Object.keys(reversed.variants), ["max"])
 })
 
-test("show:false 的模型列出并标 disabled", () => {
+test("show:false 的模型标 disabled，可用目录过滤掉它", () => {
   const entry = catalogEntryOf("hidden-model", [{ model: "hidden-model", name: "Hidden", show: false, contextWindow: 32000, maxTokens: 4000 }])
   assert.equal(entry.disabled, true)
   assert.ok(entry.disabledReason)
+  const visible = catalogEntryOf("visible-model", [{ model: "visible-model", name: "visible-model", show: true }])
+  assert.deepEqual(availableEntries([entry, visible]).map((item) => item.id), ["visible-model"])
+  assert.deepEqual(availableEntries([entry]).map((item) => item.id), ["hidden-model"])
 })
 
-test("按 id 或显示名都能找到模型", () => {
+test("可用性过滤剔除不可用名单，过滤为空时回退完整目录", () => {
+  const entries = normalizeCatalog(capture.data.models)
+  const filtered = availableEntries(entries, { unavailable: ["glm-5.3", "kbot/kimi-k2.7-code"] })
+  assert.equal(filtered.length, entries.length - 2)
+  assert.equal(filtered.some((entry) => entry.id === "glm-5.3" || entry.id === "kimi-k2.7-code"), false)
+  assert.deepEqual(
+    availableEntries(entries, { unavailable: entries.map((entry) => entry.id) }).map((entry) => entry.id),
+    entries.map((entry) => entry.id),
+  )
+  const allHidden = entries.map((entry) => ({ ...entry, disabled: true }))
+  assert.deepEqual(availableEntries(allHidden).map((entry) => entry.id), entries.map((entry) => entry.id))
+  const shown = availableEntries(entries)
+  assert.equal(shown.length, entries.length)
+  assert.equal(shown.some((entry) => entry.disabled === true), false)
+})
+
+test("按 id 或显示名都能找到模型，大小写与 kbot/ 前缀等价", () => {
   const entries = normalizeCatalog(capture.data.models)
   assert.equal(findEntry(entries, "qwen3.8-max").id, "qwen3.8-max")
   assert.equal(findEntry(entries, "Qwen3.8-Max").id, "qwen3.8-max")
+  assert.equal(findEntry(entries, "QWEN3.8-MAX").id, "qwen3.8-max")
+  assert.equal(findEntry(entries, "kbot/Qwen3.8-Max").id, "qwen3.8-max")
+  assert.equal(findEntry(entries, "DeepSeek-v4.1-flash 1017").id, "deepseek-v4.1-flash-1017")
   assert.equal(findEntry(entries, "missing"), null)
   assert.equal(entryForRequest(entries, "missing").id, "missing")
   assert.equal(entryForRequest(entries, "kbot/missing").id, "missing")
+  assert.equal(entryForRequest(entries, "kbot/Qwen3.8-Flash").id, "qwen3.8-flash")
 })
 
 test("目录缓存命中不重复加载，失败不缓存", async () => {
@@ -273,17 +381,26 @@ test("模型目录单源：能力、tool_choice 特例、别名与不可用名�
   assert.equal(isUnavailableModel("retired"), false)
 })
 
-test("响应 model 回显：请求等价与已知假标签才重写，未知上游值原样透传", () => {
-  assert.equal(servedModelFor("qwen3.8-flash", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash" }), "kbot/qwen3.8-flash")
+test("响应 model 统一回显请求的公开模型 id，不泄漏上游 raw id", () => {
+  assert.equal(servedModelFor("qwen3.8-flash", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash" }), "qwen3.8-flash")
   assert.equal(servedModelFor("kbot/qwen3.8-flash", { hostModel: "qwen3.8-flash", entryId: "qwen3.8-flash" }), "qwen3.8-flash")
   assert.equal(servedModelFor("qwen3.8-flash", { hostModel: "qwen3.8-flash", entryId: "qwen3.8-flash" }), "qwen3.8-flash")
-  assert.equal(servedModelFor("", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash" }), "kbot/qwen3.8-flash")
+  assert.equal(servedModelFor("", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash" }), "qwen3.8-flash")
   assert.equal(servedModelFor(null, { entryId: "only-entry" }), "only-entry")
-  assert.equal(servedModelFor("other-real-model", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash" }), "other-real-model")
-  assert.equal(servedModelFor("fake-label", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash", echoLabels: { "fake-label": "" } }), "kbot/qwen3.8-flash")
-  assert.equal(servedModelFor("fake-label", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash", echoLabels: { "fake-label": "qwen3.8-max" } }), "qwen3.8-max")
+  assert.equal(servedModelFor("other-real-model", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash" }), "qwen3.8-flash")
+  assert.equal(servedModelFor("Qwen3.8-Flash", { hostModel: "qwen3.8-flash", entryId: "qwen3.8-flash" }), "qwen3.8-flash")
+  assert.equal(servedModelFor("raw-internal-id", { hostModel: "Qwen3.8-Flash", entryId: "qwen3.8-flash" }), "qwen3.8-flash")
+  assert.equal(servedModelFor("fake-label", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash", echoLabels: { "fake-label": "" } }), "qwen3.8-flash")
+  assert.equal(servedModelFor("fake-label", { hostModel: "kbot/qwen3.8-flash", entryId: "qwen3.8-flash", echoLabels: { "fake-label": "qwen3.8-max" } }), "qwen3.8-flash")
+  assert.equal(servedModelFor("raw", { hostModel: "kbot/old-flash", aliases: { "old-flash": "qwen3.8-flash" } }), "qwen3.8-flash")
+  assert.equal(servedModelFor("raw", { hostModel: "kbot/qwen3.8-flash" }), "qwen3.8-flash")
+  assert.equal(publicModelIdOf("kbot/qwen3.8-flash"), "qwen3.8-flash")
+  assert.equal(publicModelIdOf("old-flash", { aliases: { "old-flash": "qwen3.8-flash" } }), "qwen3.8-flash")
   assert.equal(isRequestEcho("other-real-model", { hostModel: "qwen3.8-flash", entryId: "qwen3.8-flash" }), false)
   assert.equal(isRequestEcho("qwen3.8-flash", { hostModel: "qwen3.8-flash", entryId: "qwen3.8-flash" }), true)
+  assert.equal(isRequestEcho("Qwen3.8-Flash", { hostModel: "qwen3.8-flash", entryId: "qwen3.8-flash" }), true)
+  assert.equal(isRequestEcho("kbot/qwen3.8-flash", { hostModel: "qwen3.8-flash", entryId: "qwen3.8-flash" }), true)
+  assert.equal(isRequestEcho("qwen3.8-flash", { hostModel: "Qwen3.8-Flash", entryId: "qwen3.8-flash" }), true)
 })
 
 test("目录缓存上限 64 条，超出后淘汰最旧账号", async () => {

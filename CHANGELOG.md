@@ -1,5 +1,46 @@
 # 更新记录
 
+## 0.3.12-local-4 — 2026-12-18
+
+改了什么：
+
+- `src/models.mjs`：`modelTagOf` 合并前先剥离上游 tag 中已有的上下文 K 片段（`229K`、`上下文 · 229K` 等），避免 `229K · 229K`；`clipTag` 改为按码点截断，代理对安全且总长 ≤16 字。
+- `scripts/check.mjs`：未跟踪文件门禁改用 `git ls-files --others --exclude-standard -z`，仅显式白名单 `assets/icon.png`，可抓未跟踪目录、含空格路径与非 JS 文件。
+- 测试：models 补上下文 K 片段剥离与代理对安全截断用例；contract 补 check 未跟踪门禁用例（临时 git 仓库：目录/含空格/非 JS 文件与 `assets/icon.png` 白名单）；同步 README、`docs/protocol.md`、`docs/parity.md`、`NOTICE.md`。
+
+怎么验证：
+
+- `npm test`（`node --test`）：**159 tests / 159 pass / 0 fail / 0 skipped**，exit 0（156 → 159）。
+- `npm run check`（`node scripts/check.mjs .`）：**通过 157 · 失败 0**，exit 0。
+
+未验证：
+
+- 未联网、未改 magpie 配置/凭据、未同步安装目录、未执行 `magpie off/on`、未 commit/push。
+- 未对真实上游发请求；上游 tag 实际取值未在抓包中出现（当前全为空串），片段剥离只基于任务给出的形状与合成用例。
+
+## 0.3.12-local-3 — 2026-12-18
+
+改了什么：
+
+- 上下文显示与 tag：真实上下文 ≥ 1,000,000 统一写 `limit.context = 1,000,000`（`glm-5.3` 1048576 → 1000000，前端显示 1M 而非 1.0M）；不足 1M 保留真实值并写模型 tag（`kimi-k2.7-code` `229K`、`MiniMax-M2.5` `197K`）；上游已有 tag 合并为 `K · 原tag` 并截断到 16 字以内；1M 模型不加上下文 tag，保留上游非空 tag。
+- 显示名：保证包含公开 id 的字母数字（与前端 `rawId` 规则一致），`deepseek-v4.1-flash-1017` 显示名补 `1017` 为 `DeepSeek-v4.1-flash 1017`。
+- 可用性过滤：`provider.models` 只列可用模型，剔除上游 `show:false`（`disabled`）与 `UNAVAILABLE_MODEL_IDS`；过滤结果为空时回退完整目录；不新增可用性标签。上游当前无逐模型权限/套餐字段，7 个模型实测可用。
+- 回显归一：流式每帧（含收尾 usage 帧）与非流式 JSON 的 `model` 统一写请求的公开模型 id（去 `kbot/` 前缀，大小写/显示名/别名等价），不再回退宿主请求名，也不透传上游 raw id；`isRequestEcho` 改为大小写不敏感。
+- README 顶部加本地 LOGO `assets/icon.png`（由 `package.json` 的 `magpie.icon` 解码），`package.json` 的 `files` 加 `assets`；同步 README、`docs/protocol.md`、`docs/parity.md`、`NOTICE.md`。
+- 测试与门禁：models/chat/properties/contract 测试补上下文/tag/过滤/回显覆盖；`scripts/check.mjs`、`scripts/doctor.mjs` 增加对应断言。
+
+怎么验证：
+
+- `node --test`：**156 tests / 156 pass / 0 fail / 0 skipped**，exit 0（151 → 156）。
+- `node scripts/check.mjs .`：**通过 157 · 失败 0**，exit 0。
+- `node scripts/doctor.mjs .`：**通过 45 · 失败 0**，exit 0（只读，不输出凭据）。
+- 改动 `.mjs` 文件全部 `node --check` 通过。
+
+未验证：
+
+- 未联网、未改 magpie 配置/凭据、未改其他插件、未同步安装目录、未执行 `magpie off/on`、未 commit/push。
+- 未对真实上游发请求；可用性过滤只基于抓包字段（`show`）与不可用名单，上游未来若新增逐模型权限/套餐字段需再接入。
+
 ## 0.3.12-local — 2026-12-17
 
 改了什么：

@@ -26,6 +26,10 @@ expect(/[\u3400-\u9fff]/.test(magpie.name ?? "") && /[A-Za-z]/.test(magpie.name 
 expect(String(magpie.icon ?? "").startsWith("data:image/") || String(magpie.icon ?? "").startsWith("https://"), "magpie.icon 是 data URI 或 https", "其它形式会被丢弃")
 expect(String(magpie.icon ?? "").length <= 1_572_864, "magpie.icon ≤ 1MB", "超限会被丢弃")
 expect(magpie.carries === undefined, "无已作废的 magpie.carries", "宿主不读这个字段")
+expect(existsSync(join(ROOT, "assets", "icon.png")), "本地 LOGO 存在：assets/icon.png", "README 顶部要引用本地图标")
+expect(Array.isArray(pkg.files) && pkg.files.includes("assets"), "package.json files 包含 assets", "发布包要带本地 LOGO")
+const readmePath = join(ROOT, "README.md")
+expect(existsSync(readmePath) && readFileSync(readmePath, "utf8").includes("assets/icon.png"), "README 引用本地 LOGO", "README 顶部需居中引用 assets/icon.png")
 if (magpie.maxConcurrency !== undefined) {
   expect(Number.isInteger(magpie.maxConcurrency) && magpie.maxConcurrency >= 1 && magpie.maxConcurrency <= 1000, "magpie.maxConcurrency 是 1–1000 整数", "超出范围会被忽略")
 }
@@ -149,9 +153,54 @@ if (existsSync(endpointsPath) && existsSync(capturePath)) {
     "工具调用能力与实测记录一致",
     `插件 ${toolcall.join(",")}`,
   )
-  const { catalogEntryOf } = await import(pathToFileURL(join(ROOT, "src", "models.mjs")).href)
+  const { catalogEntryOf, availableEntries, servedModelFor } = await import(pathToFileURL(join(ROOT, "src", "models.mjs")).href)
   const unmeasured = catalogEntryOf("unmeasured-model", [{ model: "unmeasured-model", name: "Unmeasured" }])
   expect(unmeasured.capabilities.toolcall === false, "未实测模型不声明工具调用", "新模型要实测后再开")
+  expect(
+    entries.every((item) => (item.limit?.context ?? 0) <= 1_000_000),
+    "上下文显示值不超过 1,000,000",
+    "≥1M 统一写 1,000,000，避免前端显示 1.0M",
+  )
+  expect(
+    entries.filter((item) => item.limit?.context >= 1_000_000).every((item) => item.limit.context === 1_000_000),
+    "≥1M 上下文统一写 1,000,000",
+    "前端 ctxShort 只在整百万时显示 1M",
+  )
+  const subMillion = entries.filter((item) => item.limit?.context > 0 && item.limit.context < 1_000_000)
+  expect(
+    subMillion.every((item) => item.tag === `${Math.round(item.limit.context / 1000)}K`),
+    "不足 1M 的模型写对应 K tag",
+    subMillion.map((item) => `${item.id}:${item.tag}`).join(","),
+  )
+  expect(
+    entries.every((item) => item.tag === undefined || item.tag.length <= 16),
+    "模型 tag 不超过 16 字",
+    entries.filter((item) => item.tag && item.tag.length > 16).map((item) => item.id).join(","),
+  )
+  const idKey = (value) => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+  expect(
+    entries.every((item) => idKey(item.name).includes(idKey(item.id))),
+    "显示名包含公开 id 字母数字",
+    entries.filter((item) => !idKey(item.name).includes(idKey(item.id))).map((item) => item.id).join(","),
+  )
+  const filteredEntries = availableEntries(entries.map((item, index) => (index === 0 ? { ...item, disabled: true } : item)))
+  expect(filteredEntries.length === entries.length - 1, "可用性过滤剔除 disabled 模型", `剩余 ${filteredEntries.length}`)
+  expect(
+    availableEntries(entries.map((item) => ({ ...item, disabled: true }))).length === entries.length,
+    "可用性过滤为空时回退完整目录",
+    "过滤结果不能为空",
+  )
+  expect(
+    availableEntries(entries, { unavailable: entries.map((item) => item.id) }).length === entries.length,
+    "不可用名单过滤为空时回退完整目录",
+    "过滤结果不能为空",
+  )
+  const sampleEntry = entries[0]
+  expect(
+    servedModelFor("raw-upstream-id", { hostModel: `kbot/${sampleEntry.id}`, entryId: sampleEntry.id }) === sampleEntry.id,
+    "响应 model 统一回显公开 id",
+    "不得透传上游 raw id",
+  )
 } else {
   expect(false, "逆向产物入库", "缺 docs/reverse/kbot/endpoints.json 或 captures/models.json")
 }
@@ -197,9 +246,12 @@ if (existsSync(quotaCapturePath)) {
   expect(false, "额度捕获入库", "缺 docs/reverse/kbot/captures/quota.json")
 }
 
+const UNTRACKED_ALLOWLIST = new Set(["assets/icon.png"])
 try {
-  const status = execFileSync("git", ["status", "--short"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
-  expect(!status.split(/\r?\n/).some((line) => line.startsWith("??")), "无未跟踪的源码与测试文件", "提交前先 git add")
+  const raw = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+  const untracked = raw.split("\0").filter(Boolean).map((file) => file.replace(/\\/g, "/"))
+  const unexpected = untracked.filter((file) => !UNTRACKED_ALLOWLIST.has(file))
+  expect(unexpected.length === 0, "无未跟踪文件（白名单：assets/icon.png）", `提交前先 git add：${unexpected.join("、")}`)
 } catch {
   checks.push({ label: "git 状态可读（非仓库时跳过）", ok: true })
 }
