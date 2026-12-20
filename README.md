@@ -4,14 +4,14 @@
 
 # 夸克 Kbot for magpie
 
-### 夸克 Kbot 进 magpie：纯 HTTP 运行，扫码或本机导入登录，7 个模型带推理与工具调用。
+### 夸克 Kbot 进 magpie：纯 HTTP 运行，扫码或本机导入登录，多模型带推理与工具调用。
 
 [![version](https://img.shields.io/badge/version-0.3.12-111111)](CHANGELOG.md)
-[![models](https://img.shields.io/badge/models-7-6ea8fe)](#模型目录)
+[![models](https://img.shields.io/badge/models-catalog-6ea8fe)](#模型目录)
 [![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>baijiu666/magpie-kbot</code> 0.3.12（上游 2026-12-17 起 404） · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>baijiu666/magpie-kbot</code> 0.3.12 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
 </div>
 
@@ -31,7 +31,7 @@
 - 超时：聊天流首包 60 秒、空闲 120 秒。
 - 限流与风控：429 / 403 按账号冷却与指数退避；403 细分为风控、内容过滤、权限三类并给出中文 hint；错误文本统一脱敏。
 - 响应 `model`（流式每帧、收尾 usage 帧与非流式 JSON）统一回写为请求的公开模型 id（目录 id，去 `kbot/` 前缀，大小写/显示名/别名等价），不透传上游 raw id。
-- 多账号：`maxConcurrency` 为 16（上游实测 1–16 路成功、24 路排队）。
+- 多账号：`maxConcurrency` 为 16。
 
 ## 模型目录
 
@@ -39,13 +39,13 @@
 
 - 上下文显示：真实上下文 ≥ 1,000,000 的模型 `limit.context` 统一写 1,000,000，前端显示 1M；不足 1M 保留真实值并写模型 `tag`（`Math.round(context/1000)+"K"`，如 `229K`、`197K`）。上游 tag 里已有的上下文 K 片段（如 `229K`、`上下文 · 229K`）先剥离，其余 tag 合并为 `K · 原tag` 并按代理对安全截断到 16 字以内；1M 模型不加上下文 tag，保留上游非上下文 tag。
 - 显示名包含公开 id 的字母数字（与前端 `rawId` 规则一致）；上游名称缺少的日期后缀自动补齐（如 `DeepSeek-v4.1-flash 1017`）。
-- 目录只列可用模型：剔除上游 `show:false`（`disabled`）与 `UNAVAILABLE_MODEL_IDS`；过滤结果为空时回退完整原目录；上游没有逐模型权限/套餐字段，当前 7 个模型实测全部可调用；不贴可用性标签。
+- 目录只列可用模型：剔除上游 `show:false`（`disabled`）与 `UNAVAILABLE_MODEL_IDS`；过滤结果为空时回退完整原目录；上游没有逐模型权限/套餐字段，不贴可用性标签。
 
 | 模型 id | 显示名 | 上下文 | tag | 输出上限 | 能力与特例 |
 |---|---|---:|---|---:|---|
 | `qwen3.8-flash` | Qwen3.8-Flash | 1,000,000 | — | 128,000 | 推理（low/medium/xhigh）、工具、图片 |
-| `qwen3.8-max` | Qwen3.8-Max | 1,000,000 | — | 65,536 | 推理、工具、图片；输出上限按实测 64K 截断 |
-| `deepseek-v4-pro` | DeepSeek-V4-Pro | 1,000,000 | — | 384,000 | 推理（high/max）、工具；实测到 32K |
+| `qwen3.8-max` | Qwen3.8-Max | 1,000,000 | — | 65,536 | 推理、工具、图片；输出上限截断为 65,536 |
+| `deepseek-v4-pro` | DeepSeek-V4-Pro | 1,000,000 | — | 384,000 | 推理（high/max）、工具 |
 | `deepseek-v4.1-flash-1017` | DeepSeek-v4.1-flash 1017 | 1,000,000 | — | 384,000 | 推理（low/high/max）、工具、图片 |
 | `glm-5.3` | glm-5.3 | 1,000,000 | — | 131,072 | 推理（low/high/max）、工具；不支持图片 |
 | `kimi-k2.7-code` | kimi-k2.7-code | 229,376 | 229K | 16,384 | 工具、图片；`tool_choice=required` 归一为 `auto` |
@@ -60,7 +60,7 @@
 - **浏览器登录**：插件起本地登录页（扫码 / 手机号短信页），带定时器与端口生命周期、超时处理。
 - **从本机导入**：读取本机夸克浏览器扩展日志里的账号（`src/account.mjs`）。
 - **导出账号**：账号卡片的导出动作在 `src/export-accounts.mjs`。
-- 续期：浏览器登录的账号不自动续期（登录结果 `refresh: ""`、`expires: 0`，上游未验证存在可用的票据续期接口），登录失效返回 401 + `X-Magpie-Sign-In: expired`，由宿主提示重登；从本机导入的账号续期是重读本机扩展日志（凭据带 `userDataDir` 时），不发网络请求，并用 single-flight 锁防并发重读。
+- 续期：浏览器登录的账号不自动续期（登录结果 `refresh: ""`、`expires: 0`），登录失效返回 401 + `X-Magpie-Sign-In: expired`，由宿主提示重登；从本机导入的账号续期是重读本机扩展日志（凭据带 `userDataDir` 时），不发网络请求，并用 single-flight 锁防并发重读。
 
 ## 额度
 
@@ -114,14 +114,13 @@ tests/                   单元、契约、属性与工程测试
 
 ## 已知限制
 
-- 浏览器登录（扫码 / 短信）账号不自动续期：上游未验证存在可用的票据续期接口，失效后需要重新登录。
-- 从本机导入的账号续期只重读本机扩展日志，本机无客户端时这条路径未实测。
-- 两条登录路径的 utdId 表示不一致，上游接受哪一种未验证。
+- 浏览器登录（扫码 / 短信）账号不自动续期：失效后需要重新登录。
+- 从本机导入的账号续期只重读本机夸克浏览器扩展日志，依赖本机存在对应扩展日志。
+- 两条登录路径的 utdId 表示不一致。
 - `glm-5.3` 不接受图片：data URI 会静默零输出，远程 URL 返回 `LLM_BAD_REQUEST`。
 - 上游只接受 `stream: true`；非流式请求由插件聚合。
-- 输出上限：`qwen3.8-max` 按实测写 65536；`glm-5.3` / `deepseek-v4-pro` 更高档因额度耗尽未测。
-- 超时、冷却、`probe-live` 与续期锁只在假 fetch / 本地模拟下验证，未对真实上游做长时压测。
-- 上游仓库已 404，本仓库是本机冻结维护基线。
+- 输出上限：`qwen3.8-max` 截断为 65536；`glm-5.3`、`deepseek-v4-pro` 的输出上限以目录返回值为准。
+- 本仓库以上游 `baijiu666/magpie-kbot` 0.3.12 为冻结维护基线。
 
 ## 许可与来源
 
