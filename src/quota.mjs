@@ -16,9 +16,14 @@ function round2(value) {
   return Math.round(value * 100) / 100
 }
 
-function resetFieldsOf(raw) {
+function resetFieldsOf(raw, now = Date.now()) {
   const resetAt = numberOrNull(raw?.reset_at)
-  return resetAt === null ? {} : { resetsAt: new Date(resetAt).toISOString() }
+  if (resetAt === null || resetAt <= 0) return {}
+  // Backend reports seconds in some captures; normalise to milliseconds.
+  const ms = resetAt < 1e12 ? resetAt * 1000 : resetAt
+  const date = new Date(ms)
+  if (Number.isNaN(date.getTime()) || ms <= now) return {}
+  return { resetsAt: date.toISOString() }
 }
 
 function barWindowOf(name, amount, limit, annotations) {
@@ -43,7 +48,7 @@ function textWindowOf(name, display, annotations = {}) {
   return { name, ...annotations, unit: UNIT, display }
 }
 
-function poolWindowOf(name, raw) {
+function poolWindowOf(name, raw, now = Date.now()) {
   if (!raw || typeof raw !== "object") return null
   const limit = numberOrNull(raw.limit)
   const remaining = numberOrNull(raw.remaining)
@@ -51,7 +56,7 @@ function poolWindowOf(name, raw) {
   const amount = reportedUsed === null
     ? (limit !== null && remaining !== null ? Math.max(0, limit - remaining) : null)
     : Math.max(0, reportedUsed)
-  const annotations = resetFieldsOf(raw)
+  const annotations = resetFieldsOf(raw, now)
   if (limit > 0) {
     if (amount === null) return textWindowOf(name, "未提供额度数据", annotations)
     return barWindowOf(name, amount, limit, annotations)
@@ -73,10 +78,10 @@ function balanceOnlyWindowOf(data) {
   return balanceWindowOf(UNIT, balance)
 }
 
-export function quotaWindowsOf(data) {
+export function quotaWindowsOf(data, now = Date.now()) {
   const built = []
   for (const [key, name] of POOL_WINDOWS) {
-    const window = poolWindowOf(name, data?.[key])
+    const window = poolWindowOf(name, data?.[key], now)
     if (window) built.push({ key, window })
   }
   if (built.length === 0) {

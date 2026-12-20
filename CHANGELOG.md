@@ -1,5 +1,20 @@
 # 更新记录
 
+## 0.3.12-local-5 — 2026-12-21
+
+改了什么：
+
+- `src/quota.mjs`：`resetFieldsOf` 只把未来的 `reset_at` 写进窗口的 `resetsAt`；过去或为 0 的值不再输出，避免宿主卡片显示「重置时间已过」。兼容秒级与毫秒时间戳（小于 1e12 按秒处理），无效日期同样忽略；`quotaWindowsOf` / `poolWindowOf` / `resetFieldsOf` 支持传入 `now` 便于测试。
+- 测试：`tests/quota.test.mjs` 固定抓包时间验证 7 天窗口 `resetsAt`，新增过去/为零 `reset_at` 不输出、秒与毫秒时间戳转换用例。
+
+怎么验证：
+
+- `npm test`（`node --test`）、`npm run check`、`node scripts/doctor.mjs .`。
+
+未验证：
+
+- 未对真实上游重新抓包；只按已抓到的 `reset_at` 形状与注入时间离线验证。
+
 ## 0.3.12-local-4 — 2026-12-18
 
 改了什么：

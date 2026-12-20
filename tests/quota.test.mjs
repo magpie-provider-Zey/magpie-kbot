@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs"
 import { planOf, quotaWindowsOf } from "../src/quota.mjs"
 
 const capture = JSON.parse(readFileSync(new URL("../docs/reverse/kbot/captures/quota.json", import.meta.url), "utf8"))
+const CAPTURE_NOW = capture.timestamp
 
 const WHITELIST = new Set([
   "name", "used", "amount", "limit", "unit", "display", "resetsAt", "resetSecs",
@@ -12,8 +13,8 @@ const WHITELIST = new Set([
   "runsOut", "outlasts", "credits", "balance", "balanceText", "free", "marker",
 ])
 
-function windowOf(name, extra = {}) {
-  return quotaWindowsOf({ [name]: extra })[0]
+function windowOf(name, extra = {}, now = undefined) {
+  return now === undefined ? quotaWindowsOf({ [name]: extra })[0] : quotaWindowsOf({ [name]: extra }, now)[0]
 }
 
 test("两个池都有真实总量，画进度条，任何窗口都不写 pool", () => {
@@ -152,9 +153,27 @@ test("单池时不写 pool 与 aside", () => {
 })
 
 test("重置时间转 ISO", () => {
-  const windows = quotaWindowsOf(capture.data)
+  const windows = quotaWindowsOf(capture.data, CAPTURE_NOW)
   const week = windows.find((window) => window.name === "7 天额度")
   assert.match(week.resetsAt, /^\d{4}-\d{2}-\d{2}T/)
+  assert.equal(week.resetsAt, new Date(1797143691617).toISOString())
+})
+
+test("过去或为零的 reset_at 不输出 resetsAt", () => {
+  const now = 1796795789965
+  const past = windowOf("five_hours", { limit: "540", remaining: "539.1", reset_at: String(now - 1000) }, now)
+  assert.equal("resetsAt" in past, false)
+  const zero = windowOf("five_hours", { limit: "540", remaining: "540", reset_at: "0" }, now)
+  assert.equal("resetsAt" in zero, false)
+})
+
+test("未来 reset_at 按秒或毫秒都转 ISO", () => {
+  const now = Date.parse("2026-12-21T00:00:00.000Z")
+  const futureMs = now + 3600_000
+  const ms = windowOf("week", { limit: "1200", remaining: "600", reset_at: String(futureMs) }, now)
+  assert.equal(ms.resetsAt, new Date(futureMs).toISOString())
+  const sec = windowOf("week", { limit: "1200", remaining: "600", reset_at: String(Math.floor(futureMs / 1000)) }, now)
+  assert.equal(sec.resetsAt, new Date(futureMs).toISOString())
 })
 
 test("窗口只用宿主白名单字段", () => {
