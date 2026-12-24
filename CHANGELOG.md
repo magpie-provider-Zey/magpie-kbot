@@ -1,5 +1,30 @@
 # 更新记录
 
+## 0.3.12-local-6 — 2026-12-24
+
+对照 nircikt/magpie-kbot v1.3.3（独立同源，无 git 共同历史）按条吸收，不整包合并；本地原有强项（错误脱敏、403 中文提示、1M/K tag、回显归一、文档/LOGO）全部保留。
+
+改了什么：
+
+- `src/harness.mjs`：新增 `wgMint` / `wgRetryable` / `withWgRetry`；`wgOf` 改为优先原样使用落盘三元组，缺三元组才用 ticket 现算。目录、聊天、额度、每日账单四条链路遇鉴权类 401/403（`need login!`、签名/鉴权失败、登录态失效、`wgMinted` 未用过）时现算一次 wg 重试一次；非鉴权错误（超时、5xx、400、模型不存在）不重发，避免双倍计费。429 文案命中额度/积分且不含限流词时标 `quotaExhausted` + `signIn: kept`，给额度耗尽中文 hint。
+- `src/harness.mjs` + `src/config.mjs`：新增 `readDailyBill`（`POST /1/right/bill`，读 `today_gifted`）与 `claimMemberGift`（`POST /api/v1/activity/ai-member/gift/claim`，一次性写入动作，只在点卡片按钮时调用）。
+- `src/chat.mjs`：已取消请求短路返回 499（`x-magpie-error-category: canceled`），不打上游、不拉目录；`isQuotaExhausted` 让额度耗尽不触发账号冷却。并发名额接入 `gate.acquireSlot`：满额排队，等待超时本地 429 + `Retry-After`（`x-magpie-error-category: concurrency_limit`，文案含「非欠费」），流式在流结束/取消时释放名额。
+- `src/request-gate.mjs`：新增账号级并发名额 `acquireSlot` / `inflight`，默认 `maxInflight = min(4, 清单 maxConcurrency)`、`queueWaitMs = 120000`，可由 `KBOT_MAX_INFLIGHT` / `KBOT_QUEUE_WAIT_MS` 覆盖；释放幂等，名额直接交给排头；`snapshot` 带 `maxInflight / queueWaitMs / active / waiting`；导出 `sleepWithSignal`。
+- `src/activity.mjs`（新）：积分活动状态 `evaluateActivity` / `checkinStatus`：只认服务端凭据（今日字段、账单 `today_gifted`、北京时间当日流水且排除月赠/充值等），布尔 true 不编造点数；无凭据时 `inactive`，说明积分按月发放。`claimGiftStatus` 为卡片「领取会员赠送」按钮实现，并发合并挂 `globalThis`，取消不污染未取消调用方。
+- `src/models.mjs`：目录缓存 TTL 300 秒 → 600 秒（last-good 兜底仍 300 秒）；last-good 返回值加 `Symbol.for("magpie.fellBack")` 与 `stale`，`provider.models` 结果对象带同一标记。新增 `HIDDEN_MODELS`（`qwen3.7-plus`、`qwen3.7-max`、`deepseek-v4-flash-0731`）与 `mergeHiddenEntries`，**默认关**，仅插件选项 `hiddenModels: true` 打开时补位目录缺席的条目；不编造 cost/rate。
+- `index.mjs`：`usage` 卡片仅在宿主 `magpie.cardActions === true` 时追加 `claim-gift` 按钮（`导出账号` 始终在）；新增 `auth.checkin`；`auth.action` 支持 `claim-gift`；`loader.fetch` 统一 `new Request(input, init)`，已取消请求与取消中的等待返回 499；`options.catalogNow` 供测试注入时钟。
+
+怎么验证：
+
+- `node --test`：**182 tests / 182 pass / 0 fail**（161 → 182，新增 `tests/nircikt-absorb.test.mjs`）。
+- `node scripts/check.mjs .`、`node scripts/doctor.mjs .` 通过；`plugin off/on` 重载；经 3426 实发 kbot。
+
+未验证：
+
+- wg 过期自愈、活动/领取接口、并发名额与 499 均为离线假 fetch 与单测验证；未对上游刻意制造过期凭据或并发压测。
+- 活动/赠送接口的路径与响应形状取自 nircikt v1.3.3 的实测记录（`today_gifted`、`status/days/reason`），本地未单独抓包；本账号若返回 NOT_MEMBER 只会如实显示「不符合领取条件」。
+- 隐藏模型默认关，未实发验证三条隐藏模型。
+
 ## 0.3.12-local-5 — 2026-12-21
 
 改了什么：

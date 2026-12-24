@@ -27,9 +27,13 @@
 - 入口：`https://browser-agent-api.quark.cn/v1`；会员/额度 `https://agent-member.quark.cn`；登录 `https://uop.quark.cn`；客户端版本 `7.6.0.1089`。
 - 请求签名：每个请求带签名，WSG 加解密与票据换取在 `src/signer.mjs`、`src/wsg.mjs`、`src/uop.mjs`。
 - 聊天：流式 / 非流式都支持；上游只接受 `stream: true`，非流式请求由插件聚合后返回。支持工具调用，`reasoning_content` 与 `reasoning` 双写。
-- 模型目录：运行时拉取 `GET /harness/models`；缓存 300 秒，失败时保留 last-good 快照 300 秒，冷启动失败才报错。
+- 目录缓存：10 分钟，失败保留 last-good 快照 300 秒并带 `fellBack` 标记（宿主据此重试）。
 - 超时：聊天流首包 60 秒、空闲 120 秒。
 - 限流与风控：429 / 403 按账号冷却与指数退避；403 细分为风控、内容过滤、权限三类并给出中文 hint；错误文本统一脱敏。
+- 并发与取消：每账号同时最多 4 个上游请求（不超过清单 `maxConcurrency`），多出的排队最多 120 秒，超时返回本地 429 + `Retry-After`；额度耗尽（402 / 额度文案 429）不触发冷却；客户端已取消的请求直接返回 499，不打上游、不耗额度。
+- wg 自愈：落盘三元组过期（401/403 鉴权类）时用 service ticket 现算一组重试一次；非鉴权错误不重发。`withWgRetry` 同时作用于目录、聊天、额度与每日账单。
+- 积分活动：`auth.checkin` 只报服务端凭据（今日字段、账单 `today_gifted`、北京时间当日流水），无凭据报 `inactive`（积分按月自动发放）。宿主声明 `cardActions` 时，卡片多一个「领取会员赠送」按钮（`claim-gift`，一次性活动，只报服务端状态）。
+- 隐藏模型：`qwen3.7-plus`、`qwen3.7-max`、`deepseek-v4-flash-0731` 服务端存在但不在目录中；**默认关**，插件选项 `hiddenModels: true` 时才补位，不写 cost/rate。
 - 响应 `model`（流式每帧、收尾 usage 帧与非流式 JSON）统一回写为请求的公开模型 id（目录 id，去 `kbot/` 前缀，大小写/显示名/别名等价），不透传上游 raw id。
 - 多账号：`maxConcurrency` 为 16。
 
@@ -66,7 +70,7 @@
 
 - 5 小时与 7 天额度窗口，带套餐名；额度缓存 60 秒。
 - 上游的月度窗口与 7 天窗口数值重复，所以不显示月度窗口。
-- 没有签到、奖励、邀请或后台自动任务，插件不会在后台发请求。
+- 没有签到、奖励、邀请或后台自动任务，插件不会在后台发请求。积分活动状态只读数、不自动领取；「领取会员赠送」只在用户点卡片按钮时发一次请求。
 
 ## 安装与测试
 
@@ -95,7 +99,8 @@ src/harness.mjs         签名请求、目录/额度读取、聊天流解析、�
 src/models.mjs          模型家族规则、目录归一、别名/不可用名单、回显解析、目录缓存与 last-good
 src/protocol.mjs        SSE 帧与错误响应编码、reasoning 双写、错误消息脱敏
 src/redact.mjs          错误文本与响应头凭据脱敏
-src/request-gate.mjs    按账号最小间隔节流、429 冷却、403 风控指数退避
+src/request-gate.mjs    按账号最小间隔节流、429 冷却、403 风控指数退避、账号级并发名额
+src/activity.mjs        积分活动状态（checkin）与「领取会员赠送」卡片动作
 src/refresh-lock.mjs    续期/本机重读的 single-flight 与短时回放锁
 src/quota.mjs           5 小时/7 天额度窗口与套餐名映射
 src/account.mjs         从本机夸克浏览器扩展日志读取账号

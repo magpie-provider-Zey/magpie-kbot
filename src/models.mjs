@@ -80,8 +80,37 @@ export const UNAVAILABLE_MODEL_IDS = Object.freeze([])
 // Responses always echo the request's public model id, so this table stays empty.
 export const ECHO_MODEL_LABELS = Object.freeze({})
 
-export const CATALOG_TTL_MS = 300000
+export const CATALOG_TTL_MS = 600000
 export const CATALOG_STALE_TTL_MS = 300000
+// Host contract marker: a catalog returned as fallback (last-good snapshot after a failed
+// refresh) carries this symbol so the host knows not to treat it as authoritative.
+export const FELL_BACK = Symbol.for("magpie.fellBack")
+
+// Server-confirmed models missing from /harness/models (reported by nircikt/magpie-kbot
+// v1.3.1 probing: the llm route answers them like known models instead of "model not
+// found"). Off by default: opt in with plugin option `hiddenModels: true`. No cost/rate
+// is claimed for them — only fields with evidence.
+export const HIDDEN_MODELS = Object.freeze([
+  Object.freeze({ model: "qwen3.7-plus", name: "Qwen3.7-Plus", contextWindow: 1000000, maxTokens: 64000, deepThinking: true }),
+  Object.freeze({ model: "qwen3.7-max", name: "Qwen3.7-Max", contextWindow: 1000000, maxTokens: 64000, deepThinking: true }),
+  Object.freeze({ model: "deepseek-v4-flash-0731", name: "DeepSeek-V4-Flash 0731", contextWindow: 1050000, maxTokens: 384000, deepThinking: true }),
+])
+
+/** Append hidden models absent from the catalog; catalog fields always win. Empty rows stay empty. */
+export function mergeHiddenEntries(entries, { enabled = false, hidden = HIDDEN_MODELS, unavailable = UNAVAILABLE_MODEL_IDS } = {}) {
+  const list = Array.isArray(entries) ? entries : []
+  if (!enabled || list.length === 0) return list
+  const seen = new Set(list.map((entry) => String(entry?.id ?? "").toLowerCase()))
+  const extra = hidden
+    .filter((row) => !seen.has(String(row.model).toLowerCase()))
+    .map((row) => catalogEntryOf(row.model, [{ ...row, show: true }]))
+    .filter((entry) => !isUnavailableModel(entry.id, unavailable))
+  if (extra.length === 0) return list
+  const merged = [...list, ...extra]
+  if (list[FELL_BACK]) Object.defineProperty(merged, FELL_BACK, { value: true, enumerable: false, configurable: true })
+  if (list.stale) Object.defineProperty(merged, "stale", { value: true, enumerable: false, configurable: true })
+  return merged
+}
 
 export function modelRuleOf(id) {
   const value = String(id ?? "").trim()
@@ -397,6 +426,7 @@ function markStale(value, at) {
   if (value && (typeof value === "object" || typeof value === "function")) {
     Object.defineProperty(value, "stale", { value: true, enumerable: false, configurable: true, writable: true })
     Object.defineProperty(value, "staleAt", { value: at, enumerable: false, configurable: true, writable: true })
+    Object.defineProperty(value, FELL_BACK, { value: true, enumerable: false, configurable: true, writable: true })
   }
   return value
 }
@@ -405,6 +435,7 @@ function clearStale(value) {
   if (value && (typeof value === "object" || typeof value === "function")) {
     delete value.stale
     delete value.staleAt
+    delete value[FELL_BACK]
   }
   return value
 }

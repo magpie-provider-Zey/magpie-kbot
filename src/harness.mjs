@@ -6,16 +6,50 @@ import { redactText } from "./redact.mjs"
 import { signRequest } from "./signer.mjs"
 import { wsgDecrypt, wsgEncrypt } from "./wsg.mjs"
 
-export function wgOf(account) {
-  if (!account?.serviceTicket || !account?.userId) {
-    return { kpsWg: account?.kpsWg ?? "", signWg: account?.signWg ?? "", vcode: account?.vcode ?? "" }
-  }
-  const nickname = account.nickname ?? ""
+export function wgMint(account) {
+  const nickname = account?.nickname ?? ""
   const vcode = String(Date.now())
   const kpsWg = wsgEncrypt(`token=${account.serviceTicket}&uid=${account.userId}&nickname=${nickname}`)
   const source = `${vcode.slice(0, 5)}${account.serviceTicket}${account.userId}${nickname}${vcode.slice(-1)}`
   const signWg = wsgEncrypt(createHash("md5").update(source, "utf8").digest("hex").toUpperCase())
   return { kpsWg, signWg, vcode }
+}
+
+export function wgOf(account) {
+  // Vendor-issued triple on disk is used verbatim; only when it is missing do we mint
+  // from the service ticket (browser sign-in has ticket/uid but no triple yet).
+  if (account?.kpsWg && account?.signWg && account?.vcode) {
+    return { kpsWg: account.kpsWg, signWg: account.signWg, vcode: account.vcode }
+  }
+  if (account?.serviceTicket && account?.userId) return wgMint(account)
+  return { kpsWg: account?.kpsWg ?? "", signWg: account?.signWg ?? "", vcode: account?.vcode ?? "" }
+}
+
+// Auth-class failure wording: an expired wg triple shows up as `need login!` (403) or a
+// signature/auth failure; plain 401 is also auth. Only these, and only once per call.
+const WG_EXPIRED_RE = /NEED_LOGIN|need.?login|AUTH_FAILED|签名验证失败|鉴权失败|缺失\s*utdid|登录态|登录.{0,4}(失效|过期|无效)|未登录|重新登录/i
+
+/** Retry with a freshly minted wg triple only when a ticket exists, it was not minted yet, and the error is auth-class. */
+export function wgRetryable(account, error) {
+  if (!account?.serviceTicket || !account?.userId) return false
+  if (account.wgMinted) return false
+  const status = Number(error?.status)
+  if (status !== 401 && status !== 403) return false
+  return status === 401 || error?.signIn === "expired" || WG_EXPIRED_RE.test(String(error?.message ?? ""))
+}
+
+/**
+ * wg expiry self-heal: run with the account as given; on an auth-class 401/403 mint a
+ * fresh wg triple from the service ticket and retry exactly once. Non-auth errors
+ * (timeout, 5xx, model missing, 400) are never resent — chat must not be billed twice.
+ */
+export async function withWgRetry(account, run) {
+  try {
+    return await run(account)
+  } catch (error) {
+    if (!wgRetryable(account, error)) throw error
+    return await run({ ...account, ...wgMint(account), wgMinted: true })
+  }
 }
 
 export function harnessQuery(account, requestId) {
@@ -142,6 +176,13 @@ export function errorFromResponse(response, text) {
   } else if (response.status === 429) {
     error.category = "rate_limit"
     error.hint = RATE_LIMIT_HINT
+    // A 429 whose wording is quota/credits (and not rate wording) is exhaustion, not throttling.
+    const signature = `${codeOf(json)} ${messageOf(json, rawText)} ${rawText}`
+    if (QUOTA_RE.test(signature) && !RATE_RE.test(signature)) {
+      error.quotaExhausted = true
+      error.signIn = "kept"
+      error.hint = "上游额度或积分已耗尽，请等待额度恢复或更换账号。"
+    }
   } else if (response.status === 404) {
     error.category = "not_found"
     error.hint = NOT_FOUND_HINT
@@ -191,6 +232,10 @@ function streamTimeoutError(kind) {
 }
 
 export async function listModels(account) {
+  return withWgRetry(account, (acc) => listModelsRaw(acc))
+}
+
+async function listModelsRaw(account) {
   const requestId = randomUUID()
   const request = signRequest({ method: "GET", path: PATHS.models, ut: account.utdId, bizId: BIZ_ID, reqId: requestId })
   let response
@@ -216,7 +261,11 @@ export async function listModels(account) {
   return models
 }
 
-export async function openChat(account, {
+export async function openChat(account, options = {}) {
+  return withWgRetry(account, (acc) => openChatRaw(acc, options))
+}
+
+async function openChatRaw(account, {
   payload,
   signal,
   firstByteTimeoutMs = CHAT_FIRST_BYTE_TIMEOUT_MS,
@@ -387,6 +436,90 @@ export async function chat(account, { payload, signal, onFrame, firstByteTimeout
 }
 
 export async function readUsage(account) {
+  return withWgRetry(account, (acc) => readUsageRaw(acc))
+}
+
+// Daily grant evidence: POST /1/right/bill on the harness origin with the same signature
+// chain as chat (body {need_daily, utdid}). Read-only: data.today_gifted is what the
+// server actually granted today, never a claim action.
+export async function readDailyBill(account) {
+  return withWgRetry(account, (acc) => readDailyBillRaw(acc))
+}
+
+async function readDailyBillRaw(account) {
+  const requestId = randomUUID()
+  const bodyText = JSON.stringify({ need_daily: true, utdid: account.utdId })
+  const request = signRequest({ method: "POST", path: PATHS.bill, ut: account.utdId, bizId: BIZ_ID, reqId: requestId, bodyText })
+  let response
+  let text
+  try {
+    response = await fetch(`${AGENT_ORIGIN}${PATHS.bill}?${harnessQuery(account, requestId)}`, {
+      method: "POST",
+      headers: harnessHeaders(account, { sign: request.sign, timestamp: request.timestamp, accept: "application/json" }),
+      body: bodyText,
+      signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
+    })
+    text = await response.text()
+  } catch (error) {
+    throw timeoutError("每日赠送查询", error)
+  }
+  if (!response.ok) throw errorFromResponse(response, text)
+  const { json } = parsedPayload(text)
+  if (json?.success === false || (json?.errorCode !== undefined && json?.errorCode !== null && String(json.errorCode) !== "0")) {
+    throw errorFromPayload(text, 502)
+  }
+  return json?.data?.data ?? json?.data ?? {}
+}
+
+// One-off AI-member gift claim (a write action: only runs on the user's card-button click).
+// The endpoint answers an idempotent status; only the server's facts are returned.
+export async function claimMemberGift(account, { signal } = {}) {
+  const wg = wgOf(account)
+  const query = new URLSearchParams({
+    uc_param_str: "frpfvepcntnwprutsscp",
+    pr: "ucpro",
+    fr: "pc",
+    kps_wg: wg.kpsWg,
+    sign_wg: wg.signWg,
+    vcode: wg.vcode,
+  })
+  const bodyText = JSON.stringify({ req_id: randomUUID(), client: {}, data: {} })
+  let response
+  let text
+  try {
+    response = await fetch(`${META.member}${PATHS.giftClaim}?${query}`, {
+      method: "POST",
+      headers: {
+        "content-type": "text/plain",
+        "x-u-content-encoding": "wg",
+        origin: META.website,
+        referer: `${META.website}/`,
+        "user-agent": `Mozilla/5.0 QuarkPC/${CLIENT_VERSION}`,
+      },
+      body: wsgEncrypt(bodyText),
+      signal: signal ?? AbortSignal.timeout(USAGE_TIMEOUT_MS),
+    })
+    text = await response.text()
+  } catch (error) {
+    throw timeoutError("会员赠送领取", error)
+  }
+  let plain = text
+  try { plain = wsgDecrypt(text) } catch {}
+  if (!response.ok) throw errorFromResponse(response, plain)
+  let json = null
+  try { json = JSON.parse(plain) } catch { throw new Error("本地策略：领取响应无法解析") }
+  const code = Number(json.code)
+  if (Number.isFinite(code) && code !== 0 && code !== 200 && code !== 2000000) throw errorFromPayload(plain, 502)
+  const data = json.data ?? {}
+  const days = Number(data.days)
+  return {
+    status: String(data.status ?? ""),
+    days: Number.isSafeInteger(days) && days > 0 ? days : 0,
+    reason: String(data.reason ?? ""),
+  }
+}
+
+async function readUsageRaw(account) {
   const wg = wgOf(account)
   const query = new URLSearchParams({
     ...USAGE_QUERY,

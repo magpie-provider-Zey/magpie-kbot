@@ -11,6 +11,8 @@ export const PATHS = Object.freeze({
   chat: "/harness/chat/completions",
   models: "/harness/models",
   usage: "/1/right/credit/usage",
+  bill: "/1/right/bill",
+  giftClaim: "/api/v1/activity/ai-member/gift/claim",
   access: "/wsg_access",
   casBase: "/cas/",
   casCommit: "custom/login/commit?custom_login_type=mobile",

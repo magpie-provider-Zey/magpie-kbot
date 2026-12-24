@@ -1,19 +1,26 @@
 import { readAccount, readAccounts } from "./src/account.mjs"
-import { chatResponse } from "./src/chat.mjs"
+import { claimGiftStatus, checkinStatus } from "./src/activity.mjs"
+import { cancelResponse, chatResponse } from "./src/chat.mjs"
 import { EXPORT_ACTION, exportAccountsAction, withExportAction } from "./src/export-accounts.mjs"
-import { listModels, readUsage } from "./src/harness.mjs"
+import { claimMemberGift, listModels, readDailyBill, readUsage } from "./src/harness.mjs"
 import { BASE_URL, FIRST_LINE, META, PROVIDER, PROVIDERS, SDK } from "./src/manifest.mjs"
-import { availableEntries, createCatalogCache, entriesById, entryForRequest, normalizeCatalog } from "./src/models.mjs"
+import { FELL_BACK, availableEntries, createCatalogCache, entriesById, entryForRequest, mergeHiddenEntries, normalizeCatalog } from "./src/models.mjs"
 import { errorResponse } from "./src/protocol.mjs"
 import { planOf, quotaWindowsOf } from "./src/quota.mjs"
 import { redactText } from "./src/redact.mjs"
 import { createRefreshLock } from "./src/refresh-lock.mjs"
-import { createRequestGate } from "./src/request-gate.mjs"
+import { createRequestGate, defaultMaxInflight } from "./src/request-gate.mjs"
 import { basicInfoByTicket, newUtdId } from "./src/uop.mjs"
 import { wsgEncrypt } from "./src/wsg.mjs"
 
 const QUOTA_TTL_MS = 60000
 const IMPORT_CONCURRENCY = 4
+
+export const CLAIM_ACTION = Object.freeze({
+  id: "claim-gift",
+  label: "领取会员赠送",
+  confirm: "领取 AI 会员活动赠送（一次性活动，已领过服务端会提示）",
+})
 
 function credentialOf(auth) {
   try {
@@ -71,12 +78,19 @@ async function mapWithLimit(items, limit, mapper) {
   return results
 }
 
-export const KbotPlugin = async (_input = {}, options = {}) => {
+export const KbotPlugin = async (input = {}, options = {}) => {
   const accountsByUtdId = new Map()
+  const hiddenModels = options.hiddenModels === true
   const catalog = createCatalogCache({
     load: async (utdId) => normalizeCatalog(await listModels(accountsByUtdId.get(utdId))),
+    ...(typeof options.catalogNow === "function" ? { now: options.catalogNow } : {}),
   })
-  const gate = options.requestGate ?? createRequestGate()
+  const gate = options.requestGate ?? createRequestGate({
+    maxInflight: options.maxInflight ?? defaultMaxInflight(META.maxConcurrency),
+    queueWaitMs: options.queueWaitMs,
+  })
+  const cardActions = input?.magpie?.cardActions === true
+  const usageActions = cardActions ? [EXPORT_ACTION, CLAIM_ACTION] : [EXPORT_ACTION]
   const refreshLock = createRefreshLock({ replayMs: options.refreshReplayMs ?? 60000 })
   const readLocalAccount = options.readAccount ?? readAccount
   const quotaCache = new Map()
@@ -240,19 +254,24 @@ export const KbotPlugin = async (_input = {}, options = {}) => {
           apiKey: "no-auth",
           headers: {},
           async fetch(input, init) {
-            const request = input instanceof Request ? input : new Request(input, init)
+            // init overrides the Request: never short-circuit on "input is a Request".
+            const request = new Request(input, init)
+            // Client already gone: do not touch upstream (catalog included) or spend credits.
+            if (request.signal?.aborted) return cancelResponse()
             const url = new URL(request.url)
             if (!/\/chat\/completions$/.test(url.pathname)) {
               return errorResponse(`本地策略：只支持 chat/completions，收到 ${url.pathname}`, 404)
             }
             let body
             try { body = await request.json() } catch { return errorResponse("请求体不是 JSON", 400) }
+            if (request.signal?.aborted) return cancelResponse()
             let entries
             try {
               entries = await catalogFor(credential)
             } catch (error) {
               return errorResponse(`模型目录读取失败：${redactText(error?.message || error)}`, error?.status || 502)
             }
+            if (request.signal?.aborted) return cancelResponse()
             const entry = entryForRequest(entries, body?.model)
             return chatResponse({ account: credential, body, entry, firstLine: FIRST_LINE, signal: request.signal, gate })
           },
@@ -260,23 +279,29 @@ export const KbotPlugin = async (_input = {}, options = {}) => {
       },
 
       async usage(getAuth) {
+        const withActions = (result) => ({ ...result, actions: usageActions })
         let auth
         try {
           auth = await getAuth()
         } catch {
-          return withExportAction({ error: "登录状态不可用，请重新登录一次", windows: [] })
+          return withActions({ error: "登录状态不可用，请重新登录一次", windows: [] })
         }
         const credential = credentialOf(auth)
-        if (!credential) return withExportAction({ error: "未登录", windows: [] })
+        if (!credential) return withActions({ error: "未登录", windows: [] })
         try {
           const data = await usageFor(credential)
-          return withExportAction({ windows: quotaWindowsOf(data), plan: planOf(data) })
+          return withActions({ windows: quotaWindowsOf(data), plan: planOf(data) })
         } catch (error) {
-          return withExportAction({ error: redactText(String(error?.message || error)), windows: [] })
+          return withActions({ error: redactText(String(error?.message || error)), windows: [] })
         }
       },
 
-      async action(_getAuth, _provider, { id } = {}) {
+      async checkin(getAuth) {
+        return checkinStatus(getAuth, { readUsage, readDailyBill })
+      },
+
+      async action(getAuth, _provider, { id, signal } = {}) {
+        if (id === CLAIM_ACTION.id) return claimGiftStatus(getAuth, { signal, claimMemberGift })
         return exportAccountsAction({ id, providers: PROVIDERS, home: options.homeDirectory })
       },
     },
@@ -286,10 +311,16 @@ export const KbotPlugin = async (_input = {}, options = {}) => {
       async models(_provider, { auth } = {}) {
         const credential = credentialOf(auth)
         if (!credential) throw new Error("未登录，无法读取上游模型目录")
-        return entriesById(availableEntries(await catalogFor(credential)))
+        const entries = await catalogFor(credential)
+        const visible = availableEntries(mergeHiddenEntries(entries, { enabled: hiddenModels }))
+        const map = entriesById(visible)
+        if (entries?.[FELL_BACK] || entries?.stale) {
+          Object.defineProperty(map, FELL_BACK, { value: true, enumerable: false, configurable: true })
+        }
+        return map
       },
     },
   }
 }
 
-export const _internal = { localImportSuccess }
+export const _internal = { localImportSuccess, CLAIM_ACTION }

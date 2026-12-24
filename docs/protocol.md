@@ -71,8 +71,25 @@ HTTP 200 但响应体或 SSE 帧是业务错误时按语义转码，文案取上
 
 ## 目录缓存、别名与不可用名单
 
-- 目录缓存 TTL 300 秒、上限 64 个账号、同 key 并发合并为一次加载；失败不写入新缓存。
-- last-good 兜底：已有旧条目且距离上次成功不超过 `TTL + 300 秒` 时，加载失败返回旧值并带 `stale: true`（及 `staleAt`），短时兜底；首次冷启动失败或超过兜底窗口才抛错。
+- 目录缓存 TTL 600 秒（10 分钟）、上限 64 个账号、同 key 并发合并为一次加载；失败不写入新缓存。
+- last-good 兜底：已有旧条目且距离上次成功不超过 `TTL + 300 秒` 时，加载失败返回旧值并带 `stale: true`（及 `staleAt`）与 `Symbol.for("magpie.fellBack")`；`provider.models` 返回的对象同样带该标记。首次冷启动失败或超过兜底窗口才抛错。
+- 隐藏模型：`HIDDEN_MODELS`（`qwen3.7-plus`、`qwen3.7-max`、`deepseek-v4-flash-0731`）默认不补位；插件选项 `hiddenModels: true` 时在目录非空的前提下追加目录缺席的条目，不写 cost/rate，工具调用能力未实测保持 false。
+
+## wg 过期自愈
+
+- `wgOf` 优先原样使用落盘三元组；缺三元组（浏览器登录）时用 service ticket 现算。
+- `withWgRetry`：目录、聊天流、额度、每日账单遇鉴权类 401/403（`need login!`、签名验证失败、鉴权失败、缺失 utdid、登录态失效等）时，用 ticket 现算一组 wg 重试一次（`wgMinted` 防循环）。非鉴权错误（超时、5xx、400、模型不存在）绝不重发，避免双倍计费。
+
+## 取消与并发名额
+
+- 客户端已取消的请求（signal 已 abort 或等待名额时被取消）直接返回 499，`x-magpie-error-category: canceled`，不打上游、不拉目录、不耗额度。
+- 账号级并发名额：每账号同时最多 `min(4, 清单 maxConcurrency)` 个上游请求，多出的排队，等待预算 120 秒（`KBOT_MAX_INFLIGHT` / `KBOT_QUEUE_WAIT_MS` 可覆盖），超时本地 429 + `Retry-After`，`x-magpie-error-category: concurrency_limit`，文案标注「非欠费」。非流式结束、流结束或取消都释放名额，释放幂等。
+- 额度耗尽不冷却：402 或 429 文案命中额度/积分且不含限流词时标 `quotaExhausted`、`signIn: kept`，不触发账号冷却。
+
+## 积分活动与领取
+
+- `auth.checkin` 只报服务端凭据：`today_claimed` 等今日字段、`/1/right/bill` 的 `today_gifted`、或使用时记录里北京时间当日的签到/每日/赠送/领取入账（排除月度/充值/购买等）。布尔 true 只证明已发放，`credit` 记 0。无凭据报 `outcome: inactive`（积分按月自动发放，附下次发放时间与当前积分），读失败报 `failed`。
+- `auth.action({id: "claim-gift"})`：`POST /api/v1/activity/ai-member/gift/claim`（WSG 加密、一次活动），只报服务端 `status` / `days` / `reason`（`CLAIMED` / `ALREADY_CLAIMED` / `NOT_STARTED` / `NOT_MEMBER` 等）。同一账号并发点击合并为一次请求，取消不污染未取消调用方。卡片按钮仅在宿主 `magpie.cardActions === true` 时出现。
 - 模型目录单源：`src/models.mjs` 的 `MODEL_FAMILY_RULES` 同时派生视觉、工具调用、实测输出上限与 `tool_choice` 特例；`chat.mjs` 不重复定义。
 - `MODEL_ALIASES` 与 `UNAVAILABLE_MODEL_IDS` 是预留配置点，当前为空；别名在 `entryForRequest` 解析，不可用名单在 `chatResponse` 本地返回 404。
 - `provider.models` 只列可用模型：剔除上游 `show:false`（目录条目 `disabled: true`）与 `UNAVAILABLE_MODEL_IDS` 命中的条目；过滤结果为空时回退完整原目录，避免把列表清空。上游 `/harness/models` 没有逐模型权限/套餐字段（`data.tiers=[]`），额度接口只给 `member_type`/`member_name`，当前 7 个模型实测全部可调用；不添加可用性标签。

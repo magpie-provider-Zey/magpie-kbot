@@ -18,6 +18,13 @@ const FORWARDED_FIELDS = [
 ]
 
 const TOOL_CHOICES = new Set(["none", "auto", "required"])
+const QUEUE_BUSY_NOTICE = "并发/频率，非欠费：余额与积分充足，无需充值"
+
+// Quota exhaustion is the host's failCredit path, not a rate storm: it must never start
+// an account cooldown (otherwise "out of credits" would be misreported as "rate limited").
+function isQuotaExhausted(error) {
+  return error?.status === 402 || error?.signIn === "kept" || error?.quotaExhausted === true
+}
 
 function pinFirstLine(text, firstLine) {
   const value = String(text ?? "")
@@ -249,7 +256,25 @@ function errorHeaders(error) {
   return headers
 }
 
+function isAborted(signal) {
+  return signal?.aborted === true
+}
+
+export function cancelResponse() {
+  return errorResponse("客户端已取消", 499, { "x-magpie-error-category": "canceled" })
+}
+
+function abortedError(signal) {
+  const reason = signal?.reason
+  const error = new Error("客户端已取消")
+  error.status = 499
+  error.category = "canceled"
+  error.cause = reason
+  return error
+}
+
 function responseFromError(error) {
+  if (error?.status === 499) return cancelResponse()
   const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : 502
   const headers = errorHeaders(error)
   if (error?.upstreamBody !== undefined) {
@@ -271,6 +296,7 @@ export async function chatResponse({
   unavailable = UNAVAILABLE_MODEL_IDS,
 }) {
   const model = String(entry?.id ?? "").trim()
+  if (isAborted(signal)) return cancelResponse()
   if (!model) return errorResponse("本地策略：请求没有模型 id", 400)
   if (isUnavailableModel(model, unavailable)) {
     return errorResponse(
@@ -289,6 +315,7 @@ export async function chatResponse({
   const gateKey = accountKeyOf(account)
   const noteFailure = (error) => {
     if (!gate) return
+    if (isQuotaExhausted(error)) return // out of credits is not a rate storm: never cool the account down
     if (error?.status === 429) gate.noteRateLimit?.(gateKey, error.retryAfter)
     else if (error?.status === 403 && error?.category === "risk_control") gate.noteRisk?.(gateKey)
   }
@@ -302,8 +329,31 @@ export async function chatResponse({
     try {
       await gate.acquire?.(gateKey, { signal })
     } catch (error) {
-      return responseFromError(error)
+      return isAborted(signal) ? cancelResponse() : responseFromError(error)
     }
+  }
+  if (isAborted(signal)) return cancelResponse()
+  let slot = null
+  if (gate?.acquireSlot) {
+    slot = await gate.acquireSlot(gateKey, { signal })
+    if (!slot.ok) {
+      if (slot.reason === "canceled") return cancelResponse()
+      const retryAfterSec = Math.max(1, Math.ceil(Number(slot.retryAfterSec) || 5))
+      return errorResponse(
+        `账号并发已满（${QUEUE_BUSY_NOTICE}）：本账号同时最多 ${gate.snapshot?.(gateKey)?.maxInflight ?? ""} 个请求，约 ${retryAfterSec} 秒后自动放行`,
+        429,
+        { "retry-after": String(retryAfterSec), "x-magpie-error-category": "concurrency_limit" },
+        "账号并发名额已满，等待超时；不是额度耗尽，稍后会自动放行。",
+      )
+    }
+    if (isAborted(signal)) {
+      slot.release()
+      return cancelResponse()
+    }
+  }
+  const releaseSlot = () => {
+    try { slot?.release?.() } catch {}
+    slot = null
   }
 
   if (body?.stream === false || body?.stream === undefined) {
@@ -328,9 +378,12 @@ export async function chatResponse({
       })
       usage = result.usage
     } catch (error) {
+      releaseSlot()
+      if (isAborted(signal)) return cancelResponse()
       noteFailure(error)
       return responseFromError(error)
     }
+    releaseSlot()
     gate?.noteSuccess?.(gateKey)
     const calls = sanitizeToolCalls(toolCalls, completionId)
     const responseModel = servedModelFor("", { hostModel, entryId: model })
@@ -356,7 +409,10 @@ export async function chatResponse({
     })
     first = await upstream.nextFrame()
   } catch (error) {
+    const canceled = isAborted(signal) || isAborted(abortController.signal)
     abortController.abort()
+    releaseSlot()
+    if (canceled) return cancelResponse()
     noteFailure(error)
     return responseFromError(error)
   }
@@ -364,6 +420,7 @@ export async function chatResponse({
     const failure = errorOfFrame(first.frame)
     if (failure) {
       abortController.abort()
+      releaseSlot()
       noteFailure(failure)
       return responseFromError(failure)
     }
@@ -407,11 +464,13 @@ export async function chatResponse({
         }
         push(encodeDone())
       } finally {
+        releaseSlot()
         controller.close()
       }
     },
     cancel() {
       abortController.abort()
+      releaseSlot()
       upstream.cancel()
     },
   })

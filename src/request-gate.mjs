@@ -3,6 +3,12 @@
 // Kbot accounts are isolated by utdId: one account hitting 429/403 must not freeze the
 // others. Cooldowns are kept local so host retries do not hammer upstream during the
 // window; Retry-After is still returned to the host unchanged.
+//
+// The same object also carries an in-flight concurrency limit per account (default 4,
+// below the manifest's host-side maxConcurrency of 16): the trial quota windows are small
+// (5h 540 / week 1200), so 16 in flight makes the account 429 itself. Extra requests queue
+// up to queueWaitMs; past that they get a local 429 with Retry-After. Quota-exhausted
+// errors (402 / insufficient) never start a cooldown and never lower the streak.
 
 function envNumber(name, fallback) {
   const raw = process.env[name]
@@ -16,6 +22,15 @@ export const DEFAULT_RISK_COOLDOWN_MS = 30_000
 export const DEFAULT_MAX_RISK_COOLDOWN_MS = 10 * 60_000
 export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 30_000
 export const DEFAULT_MAX_RATE_LIMIT_COOLDOWN_MS = 60_000
+export const DEFAULT_MAX_INFLIGHT = 4
+export const DEFAULT_QUEUE_WAIT_MS = 120_000
+
+/** Gate width: never more than the manifest's host-side maxConcurrency, never more than 4. */
+export function defaultMaxInflight(manifestLimit = DEFAULT_MAX_INFLIGHT) {
+  const declared = Math.trunc(Number(manifestLimit))
+  if (!Number.isFinite(declared) || declared <= 0) return DEFAULT_MAX_INFLIGHT
+  return Math.min(DEFAULT_MAX_INFLIGHT, Math.max(1, declared))
+}
 
 export function retryAfterMs(value, now = Date.now) {
   if (value === undefined || value === null) return 0
@@ -32,7 +47,7 @@ function abortReasonOf(signal) {
   return new DOMException("The operation was aborted.", "AbortError")
 }
 
-function sleepWithSignal(ms, signal, sleep) {
+export function sleepWithSignal(ms, signal, sleep) {
   if (signal?.aborted) return Promise.reject(abortReasonOf(signal))
   if (!(ms > 0)) return Promise.resolve()
   if (typeof sleep === "function") return Promise.resolve(sleep(ms))
@@ -61,10 +76,14 @@ export function createRequestGate({
   maxRiskCooldownMs = envNumber("KBOT_RISK_COOLDOWN_MAX_MS", DEFAULT_MAX_RISK_COOLDOWN_MS),
   rateLimitCooldownMs = envNumber("KBOT_RATE_LIMIT_COOLDOWN_MS", DEFAULT_RATE_LIMIT_COOLDOWN_MS),
   maxRateLimitCooldownMs = envNumber("KBOT_RATE_LIMIT_COOLDOWN_MAX_MS", DEFAULT_MAX_RATE_LIMIT_COOLDOWN_MS),
+  maxInflight = envNumber("KBOT_MAX_INFLIGHT", DEFAULT_MAX_INFLIGHT),
+  queueWaitMs = envNumber("KBOT_QUEUE_WAIT_MS", DEFAULT_QUEUE_WAIT_MS),
   now = Date.now,
   sleep = null,
 } = {}) {
   const states = new Map()
+  const inflightLimit = Math.max(1, Math.trunc(maxInflight) || DEFAULT_MAX_INFLIGHT)
+  const waitBudgetMs = Math.max(0, Math.trunc(queueWaitMs))
 
   function assertKey(key) {
     if (typeof key !== "string" || key.trim() === "") {
@@ -83,10 +102,29 @@ export function createRequestGate({
         riskUntil: 0,
         riskStreak: 0,
         riskLastAt: 0,
+        active: 0,
+        waiters: [],
       }
       states.set(key, state)
     }
     return state
+  }
+
+  // Hand a freed slot straight to the head waiter (active stays the same); only when no
+  // waiter is left does the count drop. Release is idempotent: a double cancel must not
+  // widen the limit.
+  function makeRelease(key) {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const state = stateOf(key)
+      while (state.waiters.length > 0) {
+        const waiter = state.waiters.shift()
+        if (waiter.grant()) return
+      }
+      state.active = Math.max(0, state.active - 1)
+    }
   }
 
   function activeCooldown(state, at) {
@@ -114,6 +152,58 @@ export function createRequestGate({
       } finally {
         release()
       }
+    },
+
+    /**
+     * Take an in-flight slot for the account. At most `inflightLimit` upstream requests
+     * per account run at once; the rest queue up to `queueWaitMs`, then get busy.
+     * Returns { ok: true, release } or { ok: false, reason: "busy" | "canceled", retryAfterSec? }.
+     * The slot must be released when the upstream request (stream included) is done.
+     */
+    async acquireSlot(key, { signal } = {}) {
+      if (signal?.aborted) return { ok: false, reason: "canceled" }
+      const state = stateOf(key)
+      if (state.active < inflightLimit) {
+        state.active += 1
+        return { ok: true, release: makeRelease(key) }
+      }
+      return await new Promise((resolve) => {
+        const waiter = { done: false, grant: null, resolve }
+        let timer = null
+        const drop = () => {
+          const index = state.waiters.indexOf(waiter)
+          if (index >= 0) state.waiters.splice(index, 1)
+        }
+        const finish = (value) => {
+          if (waiter.done) return
+          waiter.done = true
+          if (timer) clearTimeout(timer)
+          signal?.removeEventListener?.("abort", onAbort)
+          resolve(value)
+        }
+        const onAbort = () => {
+          drop()
+          finish({ ok: false, reason: "canceled" })
+        }
+        waiter.grant = () => {
+          if (waiter.done) return false
+          waiter.done = true
+          if (timer) clearTimeout(timer)
+          signal?.removeEventListener?.("abort", onAbort)
+          resolve({ ok: true, release: makeRelease(key) })
+          return true
+        }
+        state.waiters.push(waiter)
+        if (waitBudgetMs > 0) {
+          timer = setTimeout(() => {
+            drop()
+            finish({ ok: false, reason: "busy", retryAfterSec: Math.max(1, Math.ceil(waitBudgetMs / 1000)) })
+          }, waitBudgetMs)
+          timer?.unref?.()
+        }
+        signal?.addEventListener?.("abort", onAbort, { once: true })
+        if (signal?.aborted) onAbort()
+      })
     },
 
     /** Local cooldown check; returns { limited: false } or the blocking response shape. */
@@ -177,6 +267,11 @@ export function createRequestGate({
       state.riskLastAt = 0
     },
 
+    inflight(key) {
+      const state = stateOf(key)
+      return { active: state.active, waiting: state.waiters.length, limit: inflightLimit }
+    },
+
     remaining(key) {
       const state = stateOf(key)
       const cooldown = activeCooldown(state, now())
@@ -203,6 +298,10 @@ export function createRequestGate({
         rateUntil: state.rateUntil,
         riskUntil: state.riskUntil,
         riskStreak: state.riskStreak,
+        maxInflight: inflightLimit,
+        queueWaitMs: waitBudgetMs,
+        active: state.active,
+        waiting: state.waiters.length,
       }
     },
   }
