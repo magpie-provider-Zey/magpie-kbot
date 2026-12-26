@@ -1,5 +1,29 @@
 # 更新记录
 
+## 0.3.12-local-8 — 2026-12-27
+
+按标准补齐隐藏模型：5 条隐藏模型全部给实测能力规则、显示名与元数据；`qwen3.7-plus`、`qwen3.7-max`、`deepseek-v4-flash-0731` 重新实测并补测视觉 / 工具 / 推理。
+
+改了什么：
+
+- `src/models.mjs`：`MODEL_FAMILY_RULES` 新增 5 条隐藏模型家族（`qwen3.7-plus` 视觉+工具；`qwen3.7-max` 仅工具；`qwen3.7-flash` 视觉+工具；`qwen3p8-27b-browser-agent` 视觉+工具；`deepseek-v4-flash` 仅工具）。`HIDDEN_MODELS` 元数据按公开模型卡与实测对齐：qwen3.7 三条 1M / 131072，`deepseek-v4-flash-0731` 1M（1048576）/ 384000；5 条 `deepThinking: true`（实测 `enable_thinking:true` 返回 reasoning_content）；Agent 模型无公开上限，不写 limit。
+- `tests/nircikt-absorb.test.mjs`：隐藏模型用例按实测断言工具调用全通、视觉按表、显示名覆盖公开 id。
+- `README.md`、`docs/protocol.md`、`docs/reverse/kbot/protocol.md`：补隐藏模型实测表与能力规则说明。
+
+怎么验证：
+
+- 上游实发（插件登录账号直连 `browser-agent-api.quark.cn`）：
+  - 视觉（64×64 纯色 PNG 问颜色，红+蓝两色）：`qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 都答对红 / 蓝；`qwen3.7-max` 图请求回「模型暂时无法处理当前内容」；`deepseek-v4-flash-0731` 红答红、蓝答白、绿答蓝（3 次错 2 次）判无视觉。
+  - 工具调用：5 条在 `tool_choice` auto / required / 对象形式下都返回 `get_weather` tool_calls，无特例。
+  - 推理：5 条带 `enable_thinking:true` 都返回 reasoning_content（长度 65–1128）。
+- `node --test`、`node scripts/check.mjs .`、`node scripts/doctor.mjs .`、`plugin off/on` 重载、3426 实发已暴露模型。
+
+未验证：
+
+- 5 条隐藏模型仍未在 `providers.json` 勾选暴露，没走 3426 实发。
+- `qwen3p8-27b-browser-agent` 无公开上下文 / 输出上限；`qwen3.7-max` 的 131072 输出取阿里云模型卡（夸克旧客户端配置写 64000），kbot 上游实际上限未压测。
+- 输出上限未做长输出压测，`MODEL_FAMILY_RULES` 不写实测 outputLimit。
+
 ## 0.3.12-local-7 — 2026-12-27
 
 挖夸克 Kbot 其它可用模型：先对照其它作者（nircikt/magpie-kbot v1.3.3、Johorion/magpie-quark-kbot、xiachang/Quark）与上游 `/harness/models` 实测（8 行 / 7 个 id，没变化；加 `show_hidden` 等参数也还是 7 个）。

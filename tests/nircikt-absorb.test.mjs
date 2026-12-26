@@ -11,7 +11,7 @@ import {
 } from "../src/activity.mjs"
 import { chatResponse } from "../src/chat.mjs"
 import { wgMint, wgOf, wgRetryable, withWgRetry, listModels, openChat, readUsage } from "../src/harness.mjs"
-import { FELL_BACK, HIDDEN_MODELS, createCatalogCache, mergeHiddenEntries, normalizeCatalog } from "../src/models.mjs"
+import { FELL_BACK, HIDDEN_MODELS, createCatalogCache, idKeyOf, mergeHiddenEntries, normalizeCatalog } from "../src/models.mjs"
 import { createRequestGate, defaultMaxInflight, sleepWithSignal } from "../src/request-gate.mjs"
 
 async function withFakeFetch(responder, run) {
@@ -302,14 +302,24 @@ test("hiddenModels 默认关；打开后补位目录缺席的隐藏模型，不�
   assert.equal(mergeHiddenEntries(entries, { enabled: false }).length, 1)
   const merged = mergeHiddenEntries(entries, { enabled: true })
   assert.equal(merged.length, 1 + HIDDEN_MODELS.length)
+  const expectedVision = {
+    "qwen3.7-plus": true,
+    "qwen3.7-max": false,
+    "qwen3.7-flash": true,
+    "deepseek-v4-flash-0731": false,
+    "qwen3p8-27b-browser-agent": true,
+  }
   for (const row of HIDDEN_MODELS) {
     const entry = merged.find((item) => item.id === row.model)
     assert.ok(entry, row.model)
     assert.equal(entry.rate, undefined)
     assert.equal(entry.cost, undefined)
     assert.equal(entry.capabilities.reasoning, row.deepThinking === true, "推理档只跟有证据的字段走")
-    assert.equal(entry.capabilities.toolcall, false, "未实测的隐藏模型不声明工具调用")
+    assert.equal(entry.capabilities.toolcall, true, `${row.model} 工具调用已实测`)
+    assert.equal(entry.capabilities.input.image, expectedVision[row.model], `${row.model} 视觉按实测`)
+    assert.ok(idKeyOf(entry.name).includes(idKeyOf(row.model)), `${row.model} 显示名覆盖公开 id`)
   }
+  assert.deepEqual(Object.keys(expectedVision).sort(), HIDDEN_MODELS.map((row) => row.model).sort())
   for (const id of ["qwen3.7-flash", "qwen3p8-27b-browser-agent"]) {
     assert.ok(HIDDEN_MODELS.some((row) => row.model === id), `${id} 应在上游实测可答的隐藏模型表内`)
   }

@@ -73,7 +73,7 @@ HTTP 200 但响应体或 SSE 帧是业务错误时按语义转码，文案取上
 
 - 目录缓存 TTL 600 秒（10 分钟）、上限 64 个账号、同 key 并发合并为一次加载；失败不写入新缓存。
 - last-good 兜底：已有旧条目且距离上次成功不超过 `TTL + 300 秒` 时，加载失败返回旧值并带 `stale: true`（及 `staleAt`）与 `Symbol.for("magpie.fellBack")`；`provider.models` 返回的对象同样带该标记。首次冷启动失败或超过兜底窗口才抛错。
-- 隐藏模型：`HIDDEN_MODELS`（`qwen3.7-plus`、`qwen3.7-max`、`qwen3.7-flash`、`deepseek-v4-flash-0731`、`qwen3p8-27b-browser-agent`）默认不补位；开关 `hiddenModels` 声明在 `package.json` 的 `magpie.providers.kbot.options` 与 auth 钩子（`magpie plugin options magpie-kbot '{"hiddenModels": true}'`），宿主经 `input.magpie.option("kbot", "hiddenModels")` 传入，优先于工厂参数；打开时在目录非空的前提下追加目录缺席的条目，不写 cost/rate，工具调用能力未实测保持 false。判别口径：聊天接口对未知 id 回 404 `llm model not found: [id]`，能正常开流并答话的才算存在（`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214` 等候选实测均为 404）。
+- 隐藏模型：`HIDDEN_MODELS`（`qwen3.7-plus`、`qwen3.7-max`、`qwen3.7-flash`、`deepseek-v4-flash-0731`、`qwen3p8-27b-browser-agent`）默认不补位；开关 `hiddenModels` 声明在 `package.json` 的 `magpie.providers.kbot.options` 与 auth 钩子（`magpie plugin options magpie-kbot '{"hiddenModels": true}'`），宿主经 `input.magpie.option("kbot", "hiddenModels")` 传入，优先于工厂参数；打开时在目录非空的前提下追加目录缺席的条目，不写 cost/rate。5 条的视觉 / 工具调用 / 推理已实测并写进 `MODEL_FAMILY_RULES`：`qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 有视觉，`qwen3.7-max`、`deepseek-v4-flash-0731` 无视觉；工具调用全通，`tool_choice` 三种形态无特例；带 `enable_thinking:true` 均返回 reasoning_content。判别口径：聊天接口对未知 id 回 404 `llm model not found: [id]`，能正常开流并答话的才算存在（`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214` 等候选实测均为 404）。
 
 ## wg 过期自愈
 

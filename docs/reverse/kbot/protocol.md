@@ -76,6 +76,20 @@
 
 `multimodal` 字段与实测不一致：`deepseek-v4.1-flash-1017`、`kimi-k2.7-code` 标 false，实际能识别图片。插件按实测表写 `capabilities.input.image`。
 
+### 隐藏模型实测（2026-12-27）
+
+目录不列、聊天接口能答的 5 条（前 3 条由 nircikt v1.3.1 报告，本轮复测仍可答并补测能力；后 2 条本轮新发现）。未知 id 回 404 `llm model not found: [id]`，可用的能正常开流答话；`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash`、`deepseek-v4.1-pro`、`kimi-k3.2`、`qwen3.8-plus`、`minimax-m2.7` / `m3`、`glm-5.4` / `glm-5.3-flash`、`qwen3.6-plus` / `flash`、`qwen3.5-plus`、`qwen3.8-27b` 等候选均为 404；`/harness/models` 加 `show_hidden` / `include_hidden` / `all` 参数仍是 7 个 id。
+
+| 模型 | 可调用 | 视觉 | 工具调用 | 推理 | 上下文 / 输出 |
+|---|---|---|---|---|---|
+| qwen3.7-plus | 是 | 是（红、蓝两图都答对） | 是（auto / required / 对象） | 是（reasoning_content） | 1M / 131072（阿里云模型卡） |
+| qwen3.7-max | 是 | 否（图请求回「模型暂时无法处理当前内容」） | 是（同上） | 是 | 1M / 131072（阿里云模型卡；夸克旧客户端配置写 64000） |
+| qwen3.7-flash | 是 | 是（红、蓝都答对） | 是 | 是 | 1M / 131072（阿里云模型卡） |
+| deepseek-v4-flash-0731 | 是 | 否（红答红、蓝答白、绿答蓝，3 次错 2 次） | 是 | 是 | 1M（1048576）/ 384000（官方） |
+| qwen3p8-27b-browser-agent | 是 | 是（红、蓝都答对） | 是 | 是 | 无公开上限 |
+
+测法：64×64 纯色 PNG 以 `image_url` data URI 传入、问颜色；工具用 `get_weather` 函数 + 三种 `tool_choice`；推理带 `enable_thinking:true` 看 `reasoning_content` 长度（65–1128）。
+
 ### 工具调用
 
 2026-12-13 经插件链路复测（`auth.loader` 的 `fetch`，原始记录 `captures/chat-tools-plugin.json`）。原生 OpenAI `tools` 可用，不做提示词模拟。

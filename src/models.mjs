@@ -19,9 +19,44 @@ export const MODEL_FAMILY_RULES = Object.freeze([
     toolcall: true,
     outputLimit: 65536,
   }),
+  // Hidden models (live-probed 2026-12-27): qwen3.7-plus / qwen3.7-flash /
+  // qwen3p8-27b-browser-agent answer red and blue images; qwen3.7-max rejects
+  // image input ("模型暂时无法处理当前内容"). All five hidden models call tools.
+  Object.freeze({
+    family: "qwen3.7-plus",
+    pattern: /^qwen3\.7-plus(?:$|[-_.])/i,
+    vision: true,
+    toolcall: true,
+  }),
+  Object.freeze({
+    family: "qwen3.7-max",
+    pattern: /^qwen3\.7-max(?:$|[-_.])/i,
+    vision: false,
+    toolcall: true,
+  }),
+  Object.freeze({
+    family: "qwen3.7-flash",
+    pattern: /^qwen3\.7-flash(?:$|[-_.])/i,
+    vision: true,
+    toolcall: true,
+  }),
+  Object.freeze({
+    family: "qwen3p8-27b-browser-agent",
+    pattern: /^qwen3p8-27b-browser-agent(?:$|[-_.])/i,
+    vision: true,
+    toolcall: true,
+  }),
   Object.freeze({
     family: "deepseek-v4-pro",
     pattern: /^deepseek-v4-pro(?:$|[-_.])/i,
+    vision: false,
+    toolcall: true,
+  }),
+  // deepseek-v4-flash-0731 misreads blue/green images as white/blue (1 of 3 right):
+  // keep vision false. Tool calling works with auto / required / object tool_choice.
+  Object.freeze({
+    family: "deepseek-v4-flash",
+    pattern: /^deepseek-v4-flash(?:$|[-_.])/i,
     vision: false,
     toolcall: true,
   }),
@@ -88,17 +123,20 @@ export const FELL_BACK = Symbol.for("magpie.fellBack")
 
 // Server-confirmed models missing from /harness/models. The first three were reported by
 // nircikt/magpie-kbot v1.3.1 probing; qwen3.7-flash and qwen3p8-27b-browser-agent were
-// confirmed by local live probing on 2026-12-27 (chat route answers OK, catalog omits
-// them; kimi-k3.2-flash and deepseek-v4.1-flash-1214 answer "llm model not found").
-// Off by default: opt in with plugin option `hiddenModels: true`. No cost/rate is
-// claimed for them; metadata only where there is evidence (qwen3.7-flash from the
-// Alibaba Cloud model card; the browser-agent row keeps id and name only).
+// confirmed by local live probing on 2026-12-27 (kimi-k3.2-flash and
+// deepseek-v4.1-flash-1214 answer "llm model not found"). Live checks on all five:
+// vision (red + blue PNG), tool calling (auto / required / object tool_choice) and
+// reasoning_content with enable_thinking:true follow MODEL_FAMILY_RULES above.
+// Limits: qwen3.7-* from the Alibaba Cloud model card (1M context, 131072 output);
+// deepseek-v4-flash-0731 official 1M (1048576) / 384000. The browser-agent row has no
+// published limits, so it stays without a limit block. Off by default: opt in with
+// plugin option `hiddenModels: true`. No cost/rate is claimed for them.
 export const HIDDEN_MODELS = Object.freeze([
-  Object.freeze({ model: "qwen3.7-plus", name: "Qwen3.7-Plus", contextWindow: 1000000, maxTokens: 64000, deepThinking: true }),
-  Object.freeze({ model: "qwen3.7-max", name: "Qwen3.7-Max", contextWindow: 1000000, maxTokens: 64000, deepThinking: true }),
+  Object.freeze({ model: "qwen3.7-plus", name: "Qwen3.7-Plus", contextWindow: 1000000, maxTokens: 131072, deepThinking: true }),
+  Object.freeze({ model: "qwen3.7-max", name: "Qwen3.7-Max", contextWindow: 1000000, maxTokens: 131072, deepThinking: true }),
   Object.freeze({ model: "qwen3.7-flash", name: "Qwen3.7-Flash", contextWindow: 1000000, maxTokens: 131072, deepThinking: true }),
-  Object.freeze({ model: "deepseek-v4-flash-0731", name: "DeepSeek-V4-Flash 0731", contextWindow: 1050000, maxTokens: 384000, deepThinking: true }),
-  Object.freeze({ model: "qwen3p8-27b-browser-agent", name: "Qwen3p8-27B Browser Agent" }),
+  Object.freeze({ model: "deepseek-v4-flash-0731", name: "DeepSeek-V4-Flash 0731", contextWindow: 1048576, maxTokens: 384000, deepThinking: true }),
+  Object.freeze({ model: "qwen3p8-27b-browser-agent", name: "Qwen3p8-27B Browser Agent", deepThinking: true }),
 ])
 
 /** Append hidden models absent from the catalog; catalog fields always win. Empty rows stay empty. */
