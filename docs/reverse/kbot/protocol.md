@@ -37,7 +37,7 @@
 | `cost` | 输入/输出/缓存列表价，人民币每百万 token |
 | `coefficient` | 倍率。本轮 7 个模型全为空字符串 |
 
-总数对账：响应 8 行，去重后 7 个 id。`qwen3.8-flash` 出现两次（`默认` 与 `Qwen3.8-Flash`）。去重后与 `magpie models` 条数一致，无排除项。
+总数对账：响应 8 行，去重后 7 个 id。`qwen3.8-flash` 出现两次（`默认` 与 `Qwen3.8-Flash`）。目录本身无排除项；插件另并入 5 条目录外模型（见 §5），`provider.models` 共 12 条。
 
 多档上下文取最大档：`qwen3.8-flash` / `qwen3.8-max` 是 200K / 500K / 1M，取 1M。
 
@@ -76,9 +76,9 @@
 
 `multimodal` 字段与实测不一致：`deepseek-v4.1-flash-1017`、`kimi-k2.7-code` 标 false，实际能识别图片。插件按实测表写 `capabilities.input.image`。
 
-### 隐藏模型实测（2026-12-27）
+### 目录外模型实测（2026-12-27）
 
-目录不列、聊天接口能答的 5 条（前 3 条由 nircikt v1.3.1 报告，本轮复测仍可答并补测能力；后 2 条本轮新发现）。未知 id 回 404 `llm model not found: [id]`，可用的能正常开流答话；`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash`、`deepseek-v4.1-pro`、`kimi-k3.2`、`qwen3.8-plus`、`minimax-m2.7` / `m3`、`glm-5.4` / `glm-5.3-flash`、`qwen3.6-plus` / `flash`、`qwen3.5-plus`、`qwen3.8-27b` 等候选均为 404；`/harness/models` 加 `show_hidden` / `include_hidden` / `all` 参数仍是 7 个 id。
+目录不列、聊天接口能答的 5 条（前 3 条由 nircikt v1.3.1 报告，复测仍可答并补测能力；后 2 条新发现）；插件把它们并入 `provider.models`，能力按此表写进 `MODEL_FAMILY_RULES`。未知 id 回 404 `llm model not found: [id]`，可用的能正常开流答话；`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash`、`deepseek-v4.1-pro`、`kimi-k3.2`、`qwen3.8-plus`、`minimax-m2.7` / `m3`、`glm-5.4` / `glm-5.3-flash`、`qwen3.6-plus` / `flash`、`qwen3.5-plus`、`qwen3.8-27b` 等候选均为 404；`/harness/models` 加 `show_hidden` / `include_hidden` / `all` 参数仍是 7 个 id。
 
 | 模型 | 可调用 | 视觉 | 工具调用 | 推理 | 上下文 / 输出 |
 |---|---|---|---|---|---|
@@ -109,13 +109,13 @@
 | `parallel_tool_calls:true` + 两工具 | 200，返回两个 `tool_calls` | 透传 |
 | `tools: []` | 200 | 不发 `tools` 与 `tool_choice` |
 
-工具结果回传用 assistant `tool_calls` 加 `role:"tool"` 消息（`tool_call_id` 配对）。7 个模型都返回 200 与最终文本；流式与非流式都实测。
+工具结果回传用 assistant `tool_calls` 加 `role:"tool"` 消息（`tool_call_id` 配对）。目录 7 个模型都返回 200 与最终文本；流式与非流式都实测。
 
 工具结果里的图片：Kbot 不读 `role:"tool"` 的 `image_url`。纯红 64×64 PNG 放在工具结果里，模型答「黑色」；同一图片放在 user 消息里答「红色」。插件把工具结果里的图片移到后续 user 消息（前面加 `[Image from tool result <name>:]`），工具消息保留文字与 `[The tool returned N image(s)…]` 说明；没有后续 user 时补一条。移动后同一红图经插件链路答「红色」，200、`finish_reason:"stop"`（`src/chat.mjs` 的 `relocateToolImages`）。
 
 未发现服务端 `tool_call` 事件：`captures/chat-tools.json` 与 `captures/chat-tools-plugin.json` 只有 `delta.tool_calls`，没有 `TOOL_CALL_*` 或 `tool_call` 组件帧；`endpoints.json` 没有服务端工具端点。所以不按服务端工具形态实现。
 
-提示词模拟不启用：归一后 7 个模型的工具调用都返回 200。
+提示词模拟不启用：归一后目录 7 个模型的工具调用都返回 200。
 
 ### glm-5.3 视觉
 

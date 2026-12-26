@@ -1,67 +1,23 @@
 # 更新记录
 
-## 0.3.12-local-9 — 2026-12-27
-
-按 Zey 指示去掉 `hiddenModels` 开关：能用的隐藏模型直接正常并入模型列表，不多一个选项。
-
-改了什么：
-
-- `src/models.mjs`：`mergeHiddenEntries` 去掉 `enabled` 开关，新目录非空时总是追加目录缺席的隐藏模型（目录已列不重复、字段以目录为准；空目录按失败不补位）。
-- `index.mjs` + `package.json`：移除 `PLUGIN_OPTIONS`、`hostOptionOf`、`input.magpie.option` 读取与 provider `options` 声明（`hiddenModels` 选项不再存在）。
-- `tests/nircikt-absorb.test.mjs`：隐藏模型用例改为断言默认并入；删掉开关相关用例。
-- `README.md`、`docs/protocol.md`：同步「自动并入」说明。
-
-怎么验证：
-
-- `node --test`、`node scripts/check.mjs .`、`node scripts/doctor.mjs .`、`plugin off/on` 重载；`magpie provider models kbot` 显示 12 条（7 目录 + 5 隐藏）；3426 实发已暴露模型。
-
-未验证：
-
-- 5 条隐藏模型仍未在 `providers.json` 勾选暴露，没走 3426 实发（勾选由 Zey 在 magpie 里管）。
-
-## 0.3.12-local-8 — 2026-12-27
-
-按标准补齐隐藏模型：5 条隐藏模型全部给实测能力规则、显示名与元数据；`qwen3.7-plus`、`qwen3.7-max`、`deepseek-v4-flash-0731` 重新实测并补测视觉 / 工具 / 推理。
-
-改了什么：
-
-- `src/models.mjs`：`MODEL_FAMILY_RULES` 新增 5 条隐藏模型家族（`qwen3.7-plus` 视觉+工具；`qwen3.7-max` 仅工具；`qwen3.7-flash` 视觉+工具；`qwen3p8-27b-browser-agent` 视觉+工具；`deepseek-v4-flash` 仅工具）。`HIDDEN_MODELS` 元数据按公开模型卡与实测对齐：qwen3.7 三条 1M / 131072，`deepseek-v4-flash-0731` 1M（1048576）/ 384000；5 条 `deepThinking: true`（实测 `enable_thinking:true` 返回 reasoning_content）；Agent 模型无公开上限，不写 limit。
-- `tests/nircikt-absorb.test.mjs`：隐藏模型用例按实测断言工具调用全通、视觉按表、显示名覆盖公开 id。
-- `README.md`、`docs/protocol.md`、`docs/reverse/kbot/protocol.md`：补隐藏模型实测表与能力规则说明。
-
-怎么验证：
-
-- 上游实发（插件登录账号直连 `browser-agent-api.quark.cn`）：
-  - 视觉（64×64 纯色 PNG 问颜色，红+蓝两色）：`qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 都答对红 / 蓝；`qwen3.7-max` 图请求回「模型暂时无法处理当前内容」；`deepseek-v4-flash-0731` 红答红、蓝答白、绿答蓝（3 次错 2 次）判无视觉。
-  - 工具调用：5 条在 `tool_choice` auto / required / 对象形式下都返回 `get_weather` tool_calls，无特例。
-  - 推理：5 条带 `enable_thinking:true` 都返回 reasoning_content（长度 65–1128）。
-- `node --test`、`node scripts/check.mjs .`、`node scripts/doctor.mjs .`、`plugin off/on` 重载、3426 实发已暴露模型。
-
-未验证：
-
-- 5 条隐藏模型仍未在 `providers.json` 勾选暴露，没走 3426 实发。
-- `qwen3p8-27b-browser-agent` 无公开上下文 / 输出上限；`qwen3.7-max` 的 131072 输出取阿里云模型卡（夸克旧客户端配置写 64000），kbot 上游实际上限未压测。
-- 输出上限未做长输出压测，`MODEL_FAMILY_RULES` 不写实测 outputLimit。
-
 ## 0.3.12-local-7 — 2026-12-27
 
-挖夸克 Kbot 其它可用模型：先对照其它作者（nircikt/magpie-kbot v1.3.3、Johorion/magpie-quark-kbot、xiachang/Quark）与上游 `/harness/models` 实测（8 行 / 7 个 id，没变化；加 `show_hidden` 等参数也还是 7 个）。
+补全目录外模型：上游 `/harness/models` 不列、聊天接口实测可答的 5 条模型并入模型列表，并按实测补齐能力、元数据与文档。
 
 改了什么：
 
-- `src/models.mjs`：`HIDDEN_MODELS` 增补上游实测能答、但目录不列的两条：`qwen3.7-flash`（Qwen3.7-Flash，1M 上下文 / 131072 输出 / 推理，元数据取自阿里云公开模型卡）与 `qwen3p8-27b-browser-agent`（Qwen3p8-27B Browser Agent，上游没给元数据，只写 id 与显示名）。原有 3 条（`qwen3.7-plus`、`qwen3.7-max`、`deepseek-v4-flash-0731`）实测仍可答。开关仍默认关，`hiddenModels: true` 才补位；不写 cost/rate。
-- `package.json` + `index.mjs`：`hiddenModels` 声明成 provider 开关（`magpie.providers.kbot.options` 与 auth 钩子 `options`），从宿主 `input.magpie.option("kbot", "hiddenModels")` 读取并优先于工厂参数；Zey 可用 `magpie plugin options magpie-kbot '{"hiddenModels": true}'` 打开，再用 `magpie plugin off/on` 重载。
-- `tests/nircikt-absorb.test.mjs`：隐藏模型用例按每行的 `deepThinking` 判断 reasoning，不再写死 true；补新两条在表内断言；新增宿主开关用例（`input.magpie.option` 优先）。
+- `src/models.mjs`：`HIDDEN_MODELS` 共 5 条（`qwen3.7-plus`、`qwen3.7-max`、`qwen3.7-flash`、`deepseek-v4-flash-0731`、`qwen3p8-27b-browser-agent`），每次成功拉取目录后自动并入（目录已列不重复、字段以目录为准；空目录不补位），不写 cost/rate。`MODEL_FAMILY_RULES` 新增这 5 条的能力规则：`qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 支持图片与工具，`qwen3.7-max`、`deepseek-v4-flash-0731` 仅工具；5 条都支持推理（`enable_thinking:true` 返回 reasoning_content）。上下文 / 输出：qwen3.7 三条 1M / 131072（阿里云模型卡），`deepseek-v4-flash-0731` 1M / 384000（官方），Agent 模型无公开上限。
+- `tests/nircikt-absorb.test.mjs`：目录外模型用例覆盖默认并入、空目录不补位、能力断言、显示名覆盖公开 id。
+- `README.md`、`docs/protocol.md`、`docs/parity.md`、`docs/reverse/kbot/protocol.md`、`docs/reverse/kbot/endpoints.json`、`scripts/check.mjs`、`scripts/doctor.mjs`：补目录外模型表、能力实测、目录对账与名单守卫。
 
 怎么验证：
 
-- 上游实发（用插件自己的登录账号直连 `browser-agent-api.quark.cn`，最大 16 token）：`qwen3.7-flash`、`qwen3p8-27b-browser-agent`、`qwen3.7-plus`、`qwen3.7-max`、`deepseek-v4-flash-0731` 均正常开流并答「OK」；`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash`、`kimi-k3.2`、`qwen3.8-plus` 等候选回 404 `llm model not found: [id]`；乱填 id 同款 404，目录模型 `qwen3.8-flash` 能开流做对照。
-- `node --test`、`node scripts/check.mjs .`、`node scripts/doctor.mjs .`、`plugin off/on` 重载、3426 实发已暴露模型。
+- 上游实测（`browser-agent-api.quark.cn`）：5 条均可调用；视觉用 64×64 纯色 PNG（红、蓝）问颜色，`qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 都答对，`qwen3.7-max` 图请求回「模型暂时无法处理当前内容」，`deepseek-v4-flash-0731` 红答红、蓝答白、绿答蓝判无视觉；工具调用 `auto` / `required` / 对象形式都返回 `get_weather`；`enable_thinking:true` 都返回 reasoning_content。`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214` 等候选回 404 `llm model not found: [id]`。
+- `node --test`、`node scripts/check.mjs .`、`node scripts/doctor.mjs .` 通过。
 
 未验证：
 
-- 两条新隐藏模型没在 magpie 里勾选暴露（`providers.json` 由 Zey 管），所以没走 3426 实发；工具调用 / 视觉能力未实测，仍按未实测 false。
-- `qwen3p8-27b-browser-agent` 没有上游元数据（上下文/输出/推理），只给 id 与显示名；`qwen3.7-flash` 的窗口取自阿里云公开模型卡而非夸克目录。
+- 5 条目录外模型未做长输出压测，`MODEL_FAMILY_RULES` 不写实测 outputLimit；`qwen3.7-max` 输出上限 131072 取阿里云模型卡（夸克旧客户端配置写 64000）。
 
 ## 0.3.12-local-6 — 2026-12-24
 

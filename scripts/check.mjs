@@ -132,7 +132,7 @@ const capturePath = join(ROOT, "docs", "reverse", "kbot", "captures", "models.js
 if (existsSync(endpointsPath) && existsSync(capturePath)) {
   const endpoints = JSON.parse(readFileSync(endpointsPath, "utf8"))
   const capture = JSON.parse(readFileSync(capturePath, "utf8"))
-  const { normalizeCatalog } = await import(pathToFileURL(join(ROOT, "src", "models.mjs")).href)
+  const { normalizeCatalog, HIDDEN_MODELS, capabilitiesOfModel } = await import(pathToFileURL(join(ROOT, "src", "models.mjs")).href)
   const entries = normalizeCatalog(capture.data.models)
   const catalog = endpoints.catalog ?? {}
   expect(entries.length === catalog.uniqueTotal, "目录条数与逆向文档总数一致", `插件 ${entries.length}，文档 ${catalog.uniqueTotal}`)
@@ -152,6 +152,24 @@ if (existsSync(endpointsPath) && existsSync(capturePath)) {
     JSON.stringify(toolcall) === JSON.stringify([...(catalog.toolcallIds ?? [])].sort()),
     "工具调用能力与实测记录一致",
     `插件 ${toolcall.join(",")}`,
+  )
+  const hiddenIds = HIDDEN_MODELS.map((row) => row.model).sort()
+  expect(
+    JSON.stringify(hiddenIds) === JSON.stringify([...(catalog.hiddenIds ?? [])].sort()),
+    "目录外模型名单与逆向文档一致",
+    `插件 ${hiddenIds.join(",")}`,
+  )
+  const hiddenVision = HIDDEN_MODELS.filter((row) => capabilitiesOfModel(row.model).vision).map((row) => row.model).sort()
+  expect(
+    JSON.stringify(hiddenVision) === JSON.stringify([...(catalog.hiddenVisionIds ?? [])].sort()),
+    "目录外模型视觉与实测记录一致",
+    `插件 ${hiddenVision.join(",")}`,
+  )
+  const hiddenToolcall = HIDDEN_MODELS.filter((row) => capabilitiesOfModel(row.model).toolcall).map((row) => row.model).sort()
+  expect(
+    JSON.stringify(hiddenToolcall) === JSON.stringify([...(catalog.hiddenToolcallIds ?? [])].sort()),
+    "目录外模型工具调用与实测记录一致",
+    `插件 ${hiddenToolcall.join(",")}`,
   )
   const { catalogEntryOf, availableEntries, servedModelFor } = await import(pathToFileURL(join(ROOT, "src", "models.mjs")).href)
   const unmeasured = catalogEntryOf("unmeasured-model", [{ model: "unmeasured-model", name: "Unmeasured" }])

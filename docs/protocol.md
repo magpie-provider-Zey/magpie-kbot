@@ -73,7 +73,7 @@ HTTP 200 但响应体或 SSE 帧是业务错误时按语义转码，文案取上
 
 - 目录缓存 TTL 600 秒（10 分钟）、上限 64 个账号、同 key 并发合并为一次加载；失败不写入新缓存。
 - last-good 兜底：已有旧条目且距离上次成功不超过 `TTL + 300 秒` 时，加载失败返回旧值并带 `stale: true`（及 `staleAt`）与 `Symbol.for("magpie.fellBack")`；`provider.models` 返回的对象同样带该标记。首次冷启动失败或超过兜底窗口才抛错。
-- 隐藏模型：`HIDDEN_MODELS`（`qwen3.7-plus`、`qwen3.7-max`、`qwen3.7-flash`、`deepseek-v4-flash-0731`、`qwen3p8-27b-browser-agent`）在每次成功拉取目录后自动追加（目录已列则不重复、字段以目录为准；空目录按失败不补位），不写 cost/rate。5 条的视觉 / 工具调用 / 推理已实测并写进 `MODEL_FAMILY_RULES`：`qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 有视觉，`qwen3.7-max`、`deepseek-v4-flash-0731` 无视觉；工具调用全通，`tool_choice` 三种形态无特例；带 `enable_thinking:true` 均返回 reasoning_content。判别口径：聊天接口对未知 id 回 404 `llm model not found: [id]`，能正常开流并答话的才算存在（`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214` 等候选实测均为 404）。
+- 目录外模型：`HIDDEN_MODELS`（`qwen3.7-plus`、`qwen3.7-max`、`qwen3.7-flash`、`deepseek-v4-flash-0731`、`qwen3p8-27b-browser-agent`）在每次成功拉取目录后自动追加（目录已列不重复、字段以目录为准；空目录按失败不补位），不写 cost/rate。5 条的视觉 / 工具调用 / 推理已实测并写进 `MODEL_FAMILY_RULES`：`qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 有视觉，`qwen3.7-max`、`deepseek-v4-flash-0731` 无视觉；工具调用全通，`tool_choice` 三种形态无特例；带 `enable_thinking:true` 均返回 reasoning_content。判别口径：聊天接口对未知 id 回 404 `llm model not found: [id]`，能正常开流并答话的才算存在（`kimi-k3.2-flash`、`deepseek-v4.1-flash-1214` 等候选实测均为 404）。
 
 ## wg 过期自愈
 
@@ -92,7 +92,7 @@ HTTP 200 但响应体或 SSE 帧是业务错误时按语义转码，文案取上
 - `auth.action({id: "claim-gift"})`：`POST /api/v1/activity/ai-member/gift/claim`（WSG 加密、一次活动），只报服务端 `status` / `days` / `reason`（`CLAIMED` / `ALREADY_CLAIMED` / `NOT_STARTED` / `NOT_MEMBER` 等）。同一账号并发点击合并为一次请求，取消不污染未取消调用方。卡片按钮仅在宿主 `magpie.cardActions === true` 时出现。
 - 模型目录单源：`src/models.mjs` 的 `MODEL_FAMILY_RULES` 同时派生视觉、工具调用、实测输出上限与 `tool_choice` 特例；`chat.mjs` 不重复定义。
 - `MODEL_ALIASES` 与 `UNAVAILABLE_MODEL_IDS` 是预留配置点，当前为空；别名在 `entryForRequest` 解析，不可用名单在 `chatResponse` 本地返回 404。
-- `provider.models` 只列可用模型：剔除上游 `show:false`（目录条目 `disabled: true`）与 `UNAVAILABLE_MODEL_IDS` 命中的条目；过滤结果为空时回退完整原目录，避免把列表清空。上游 `/harness/models` 没有逐模型权限/套餐字段（`data.tiers=[]`），额度接口只给 `member_type`/`member_name`，当前 7 个模型实测全部可调用；不添加可用性标签。
+- `provider.models` 只列可用模型：剔除上游 `show:false`（目录条目 `disabled: true`）与 `UNAVAILABLE_MODEL_IDS` 命中的条目；过滤结果为空时回退完整原目录，避免把列表清空。上游 `/harness/models` 没有逐模型权限/套餐字段（`data.tiers=[]`），额度接口只给 `member_type`/`member_name`，当前 7 个目录模型与 5 条目录外模型实测全部可调用；不添加可用性标签。
 - 上下文显示：真实上下文 ≥ 1,000,000 的模型 `limit.context` 统一写 1,000,000（前端 `ctxShort` 显示 1M）；不足 1M 保留真实值并写模型 `tag`（`Math.round(context/1000)+"K"`）。上游 tag 里已有的上下文 K 片段（如 `229K`、`上下文 · 229K`）先剥离，其余 tag 合并为 `K · 原tag` 并按代理对安全截断到 16 字以内；1M 模型不加上下文 tag，保留上游非上下文 tag；上下文缺失不写上下文 tag。
 - 显示名包含公开 id 的字母数字（前端 `rawId` 规则），缺失后缀自动补齐（如 `deepseek-v4.1-flash-1017` → `DeepSeek-v4.1-flash 1017`）。
 - 未知模型 id 与目录中 `disabled: true` 的模型请求仍原样交上游判定，不本地拦截；可用性过滤只作用于 `provider.models` 列表。

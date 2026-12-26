@@ -110,7 +110,7 @@ test("工程入口与文档齐全：scripts、NOTICE、README 模型表与命令
   assert.ok(pkg.files.includes("assets"))
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8")
   assert.match(readme, /assets\/icon\.png/)
-  for (const id of ["qwen3.8-flash", "qwen3.8-max", "deepseek-v4-pro", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k2.7-code", "MiniMax-M2.5"]) {
+  for (const id of ["qwen3.8-flash", "qwen3.8-max", "deepseek-v4-pro", "deepseek-v4.1-flash-1017", "glm-5.3", "kimi-k2.7-code", "MiniMax-M2.5", "qwen3.7-plus", "qwen3.7-max", "qwen3.7-flash", "deepseek-v4-flash-0731", "qwen3p8-27b-browser-agent"]) {
     assert.ok(readme.includes(id), id)
   }
   assert.match(readme, /DeepSeek-v4\.1-flash 1017/)

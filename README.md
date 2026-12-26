@@ -33,13 +33,13 @@
 - 并发与取消：每账号同时最多 4 个上游请求（不超过清单 `maxConcurrency`），多出的排队最多 120 秒，超时返回本地 429 + `Retry-After`；额度耗尽（402 / 额度文案 429）不触发冷却；客户端已取消的请求直接返回 499，不打上游、不耗额度。
 - wg 自愈：落盘三元组过期（401/403 鉴权类）时用 service ticket 现算一组重试一次；非鉴权错误不重发。`withWgRetry` 同时作用于目录、聊天、额度与每日账单。
 - 积分活动：`auth.checkin` 只报服务端凭据（今日字段、账单 `today_gifted`、北京时间当日流水），无凭据报 `inactive`（积分按月自动发放）。宿主声明 `cardActions` 时，卡片多一个「领取会员赠送」按钮（`claim-gift`，一次性活动，只报服务端状态）。
-- 隐藏模型：`qwen3.7-plus`、`qwen3.7-max`、`qwen3.7-flash`、`deepseek-v4-flash-0731`、`qwen3p8-27b-browser-agent` 上游能答但目录不列，插件每次成功拉目录后自动并入模型列表（目录已有时不重复、字段以目录为准），不写 cost/rate。5 条均已实测：工具调用全通（auto / required / 对象三种 `tool_choice`）；视觉 `qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 通，`qwen3.7-max`、`deepseek-v4-flash-0731` 不通；带 `enable_thinking:true` 都返回 reasoning_content。上下文 / 输出取官方模型卡：qwen3.7 三条 1M / 131072，`deepseek-v4-flash-0731` 1M / 384000；Agent 模型无公开上限，不写 limit。
+- 目录外模型：上游 `/harness/models` 不列、聊天接口实测可答的 5 条模型，每次成功拉目录后自动并入列表（目录已列不重复、字段以目录为准；空目录不补位），不写 cost/rate；能力与上下文见下表。
 - 响应 `model`（流式每帧、收尾 usage 帧与非流式 JSON）统一回写为请求的公开模型 id（目录 id，去 `kbot/` 前缀，大小写/显示名/别名等价），不透传上游 raw id。
 - 多账号：`maxConcurrency` 为 16。
 
 ## 模型目录
 
-目录由 `GET /harness/models` 运行时拉取：同 id 的重复行会聚合（上下文 / 输出取最大、推理档位取并集、名称取首个非占位值）。能力按模型家族匹配，新增日期后缀自动继承。
+目录由 `GET /harness/models` 运行时拉取：同 id 的重复行会聚合（上下文 / 输出取最大、推理档位取并集、名称取首个非占位值）。能力按模型家族匹配，新增日期后缀自动继承。上游目录不列、聊天接口实测可答的 5 条目录外模型（`HIDDEN_MODELS`）每次成功后自动并入，列表共 12 条。
 
 - 上下文显示：真实上下文 ≥ 1,000,000 的模型 `limit.context` 统一写 1,000,000，前端显示 1M；不足 1M 保留真实值并写模型 `tag`（`Math.round(context/1000)+"K"`，如 `229K`、`197K`）。上游 tag 里已有的上下文 K 片段（如 `229K`、`上下文 · 229K`）先剥离，其余 tag 合并为 `K · 原tag` 并按代理对安全截断到 16 字以内；1M 模型不加上下文 tag，保留上游非上下文 tag。
 - 显示名包含公开 id 的字母数字（与前端 `rawId` 规则一致）；上游名称缺少的日期后缀自动补齐（如 `DeepSeek-v4.1-flash 1017`）。
@@ -54,6 +54,11 @@
 | `glm-5.3` | glm-5.3 | 1,000,000 | — | 131,072 | 推理（low/high/max）、工具；不支持图片 |
 | `kimi-k2.7-code` | kimi-k2.7-code | 229,376 | 229K | 16,384 | 工具、图片；`tool_choice=required` 归一为 `auto` |
 | `MiniMax-M2.5` | MiniMax-M2.5 | 196,608 | 197K | 32,768 | 工具；对象形式 `tool_choice` 归一为 `required` |
+| `qwen3.7-plus` | Qwen3.7-Plus | 1,000,000 | — | 131,072 | 推理、工具、图片（目录外，自动并入） |
+| `qwen3.7-max` | Qwen3.7-Max | 1,000,000 | — | 131,072 | 推理、工具；不支持图片（目录外，自动并入） |
+| `qwen3.7-flash` | Qwen3.7-Flash | 1,000,000 | — | 131,072 | 推理、工具、图片（目录外，自动并入） |
+| `deepseek-v4-flash-0731` | DeepSeek-V4-Flash 0731 | 1,000,000 | — | 384,000 | 推理、工具；不支持图片（目录外，自动并入） |
+| `qwen3p8-27b-browser-agent` | Qwen3p8-27B Browser Agent | — | — | — | 推理、工具、图片（目录外，自动并入） |
 
 - 模型家族规则、能力、输出上限、`tool_choice` 特例、别名表（`MODEL_ALIASES`）与不可用名单（`UNAVAILABLE_MODEL_IDS`）集中在 `src/models.mjs`，`chat.mjs` 不重复定义。
 - 目录外模型 id 与 `disabled` 模型的请求仍原样交上游判定；可用性过滤只作用于 `provider.models` 列表。默认别名与不可用名单为空。

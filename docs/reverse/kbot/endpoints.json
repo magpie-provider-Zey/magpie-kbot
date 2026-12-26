@@ -127,13 +127,29 @@
       "kimi-k2.7-code",
       "MiniMax-M2.5"
     ],
-    "hiddenIds": [],
-    "reconcile": "magpie models 中 kbot 条数 = 7；与上游去重后总数相等，无排除项",
+    "hiddenIds": [
+      "qwen3.7-plus",
+      "qwen3.7-max",
+      "qwen3.7-flash",
+      "deepseek-v4-flash-0731",
+      "qwen3p8-27b-browser-agent"
+    ],
+    "hiddenVisionIds": ["qwen3.7-plus", "qwen3.7-flash", "qwen3p8-27b-browser-agent"],
+    "hiddenToolcallIds": [
+      "qwen3.7-plus",
+      "qwen3.7-max",
+      "qwen3.7-flash",
+      "deepseek-v4-flash-0731",
+      "qwen3p8-27b-browser-agent"
+    ],
+    "hiddenNote": "目录外模型：/harness/models 不列、聊天接口实测可答（未知 id 回 404 llm model not found）；插件每次拉目录后自动并入，列表共 12 条。实测见 protocol.md §5",
+    "reconcile": "magpie models 中 kbot 条数 = 12（上游目录 7 + 目录外 5）；目录本身无排除项",
     "notes": [
       "contextWindowList 多档取最大档（200K/500K/1M → 1M）",
       "multimodal 字段不可作为视觉判据：deepseek-v4.1-flash 与 kimi-k2.7-code 标记 false，但实测能识别 64×64 纯红 PNG",
       "glm-5.3 两次图片请求无文本输出，视觉标 false（未实测到可用结果）",
-      "cost 字段存在，但计费流水未取得，单位未核实，不写入 host cost；coefficient 全为空，无倍率"
+      "cost 字段存在，但计费流水未取得，单位未核实，不写入 host cost；coefficient 全为空，无倍率",
+      "目录外模型元数据：qwen3.7 三条 1M / 131072（阿里云模型卡），deepseek-v4-flash-0731 1M（1048576）/ 384000（官方），qwen3p8-27b-browser-agent 无公开上限"
     ]
   },
   "quota": {
