@@ -11,7 +11,7 @@
 [![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>baijiu666/magpie-kbot</code> 0.3.12 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>非官方 · 独立分支 · 基于 <code>baijiu666/magpie-kbot</code> 0.3.12 · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
 </div>
 
