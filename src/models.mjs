@@ -129,8 +129,8 @@ export const FELL_BACK = Symbol.for("magpie.fellBack")
 // reasoning_content with enable_thinking:true follow MODEL_FAMILY_RULES above.
 // Limits: qwen3.7-* from the Alibaba Cloud model card (1M context, 131072 output);
 // deepseek-v4-flash-0731 official 1M (1048576) / 384000. The browser-agent row has no
-// published limits, so it stays without a limit block. Off by default: opt in with
-// plugin option `hiddenModels: true`. No cost/rate is claimed for them.
+// published limits, so it stays without a limit block. They are appended to every
+// successful catalog fetch (default on). No cost/rate is claimed for them.
 export const HIDDEN_MODELS = Object.freeze([
   Object.freeze({ model: "qwen3.7-plus", name: "Qwen3.7-Plus", contextWindow: 1000000, maxTokens: 131072, deepThinking: true }),
   Object.freeze({ model: "qwen3.7-max", name: "Qwen3.7-Max", contextWindow: 1000000, maxTokens: 131072, deepThinking: true }),
@@ -140,9 +140,9 @@ export const HIDDEN_MODELS = Object.freeze([
 ])
 
 /** Append hidden models absent from the catalog; catalog fields always win. Empty rows stay empty. */
-export function mergeHiddenEntries(entries, { enabled = false, hidden = HIDDEN_MODELS, unavailable = UNAVAILABLE_MODEL_IDS } = {}) {
+export function mergeHiddenEntries(entries, { hidden = HIDDEN_MODELS, unavailable = UNAVAILABLE_MODEL_IDS } = {}) {
   const list = Array.isArray(entries) ? entries : []
-  if (!enabled || list.length === 0) return list
+  if (list.length === 0) return list
   const seen = new Set(list.map((entry) => String(entry?.id ?? "").toLowerCase()))
   const extra = hidden
     .filter((row) => !seen.has(String(row.model).toLowerCase()))

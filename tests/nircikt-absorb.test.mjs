@@ -291,16 +291,15 @@ test("auth.checkin 钩子：读额度与账单，无凭据报 inactive，读失�
   })
 })
 
-// ---- 4. hidden models opt-in ----
+// ---- 4. hidden models merged into the catalog by default ----
 
-test("hiddenModels 默认关；打开后补位目录缺席的隐藏模型，不编造价目/倍率", () => {
+test("隐藏模型默认并入目录，不编造价目/倍率", () => {
   const rows = [
     { model: "qwen3.8-flash", name: "默认", show: true, cost: { input: 0.8 }, contextWindow: 1000000, maxTokens: 128000 },
   ]
   const entries = normalizeCatalog(rows)
-  assert.equal(mergeHiddenEntries(entries).length, 1)
-  assert.equal(mergeHiddenEntries(entries, { enabled: false }).length, 1)
-  const merged = mergeHiddenEntries(entries, { enabled: true })
+  assert.equal(entries.length, 1)
+  const merged = mergeHiddenEntries(entries)
   assert.equal(merged.length, 1 + HIDDEN_MODELS.length)
   const expectedVision = {
     "qwen3.7-plus": true,
@@ -323,39 +322,23 @@ test("hiddenModels 默认关；打开后补位目录缺席的隐藏模型，不�
   for (const id of ["qwen3.7-flash", "qwen3p8-27b-browser-agent"]) {
     assert.ok(HIDDEN_MODELS.some((row) => row.model === id), `${id} 应在上游实测可答的隐藏模型表内`)
   }
-  assert.equal(mergeHiddenEntries([], { enabled: true }).length, 0, "空目录是失败信号，不补位")
-  const present = mergeHiddenEntries(normalizeCatalog([{ model: "qwen3.7-plus", name: "目录名", show: true, contextWindow: 123 }]), { enabled: true })
+  assert.equal(mergeHiddenEntries([]).length, 0, "空目录是失败信号，不补位")
+  const present = mergeHiddenEntries(normalizeCatalog([{ model: "qwen3.7-plus", name: "目录名", show: true, contextWindow: 123 }]))
   assert.equal(present.filter((item) => item.id === "qwen3.7-plus").length, 1)
   assert.equal(present.find((item) => item.id === "qwen3.7-plus").limit.context, 123)
 })
 
-test("provider.models：默认不补隐藏模型，options.hiddenModels=true 才出", async () => {
+test("provider.models：隐藏模型默认出现在列表，不再暴露隐藏模型开关", async () => {
   const auth = { key: JSON.stringify({ utdId: `hidden-${Math.random()}`, userId: "u", nickname: "n", kpsWg: "k", signWg: "s", vcode: "v" }) }
   const catalog = () => new Response(JSON.stringify({ success: true, data: { models: [{ model: "qwen3.8-flash", name: "默认", show: true, contextWindow: 1000000, maxTokens: 128000 }] } }), {
     status: 200, headers: { "content-type": "application/json" },
   })
   await withFakeFetch(async () => catalog(), async () => {
-    const off = await KbotPlugin()
-    assert.deepEqual(Object.keys(await off.provider.models({}, { auth })), ["qwen3.8-flash"])
-    const on = await KbotPlugin({}, { hiddenModels: true })
-    const ids = Object.keys(await on.provider.models({}, { auth }))
-    for (const row of HIDDEN_MODELS) assert.ok(ids.includes(row.model), row.model)
+    const plugin = await KbotPlugin()
+    const ids = Object.keys(await plugin.provider.models({}, { auth }))
+    assert.deepEqual(ids.sort(), ["qwen3.8-flash", ...HIDDEN_MODELS.map((row) => row.model)].sort())
     assert.equal(ids.length, 1 + HIDDEN_MODELS.length)
-  })
-})
-
-test("hiddenModels 走宿主 plugin options：input.magpie.option 优先于函数参数", async () => {
-  const auth = { key: JSON.stringify({ utdId: `hidden-host-${Math.random()}`, userId: "u", nickname: "n", kpsWg: "k", signWg: "s", vcode: "v" }) }
-  const catalog = () => new Response(JSON.stringify({ success: true, data: { models: [{ model: "qwen3.8-flash", name: "默认", show: true, contextWindow: 1000000, maxTokens: 128000 }] } }), {
-    status: 200, headers: { "content-type": "application/json" },
-  })
-  await withFakeFetch(async () => catalog(), async () => {
-    const on = await KbotPlugin({ magpie: { option: (provider, key) => (provider === "kbot" && key === "hiddenModels" ? true : undefined) } })
-    assert.ok(on.auth.options.some((option) => option.key === "hiddenModels"), "auth 钩子要带开关声明")
-    const ids = Object.keys(await on.provider.models({}, { auth }))
-    assert.ok(ids.includes("qwen3.7-flash"), "宿主开关打开后应补隐藏模型")
-    const off = await KbotPlugin({ magpie: { option: () => false } }, { hiddenModels: true })
-    assert.deepEqual(Object.keys(await off.provider.models({}, { auth })), ["qwen3.8-flash"], "宿主开关关闭时函数参数不能覆盖")
+    assert.equal("options" in plugin.auth, false, "不再暴露隐藏模型开关")
   })
 })
 

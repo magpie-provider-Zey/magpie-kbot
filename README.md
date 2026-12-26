@@ -33,7 +33,7 @@
 - 并发与取消：每账号同时最多 4 个上游请求（不超过清单 `maxConcurrency`），多出的排队最多 120 秒，超时返回本地 429 + `Retry-After`；额度耗尽（402 / 额度文案 429）不触发冷却；客户端已取消的请求直接返回 499，不打上游、不耗额度。
 - wg 自愈：落盘三元组过期（401/403 鉴权类）时用 service ticket 现算一组重试一次；非鉴权错误不重发。`withWgRetry` 同时作用于目录、聊天、额度与每日账单。
 - 积分活动：`auth.checkin` 只报服务端凭据（今日字段、账单 `today_gifted`、北京时间当日流水），无凭据报 `inactive`（积分按月自动发放）。宿主声明 `cardActions` 时，卡片多一个「领取会员赠送」按钮（`claim-gift`，一次性活动，只报服务端状态）。
-- 隐藏模型：`qwen3.7-plus`、`qwen3.7-max`、`qwen3.7-flash`、`deepseek-v4-flash-0731`、`qwen3p8-27b-browser-agent` 服务端存在但不在目录中；**默认关**，用 `magpie plugin options magpie-kbot '{"hiddenModels": true}'` 打开（再 `magpie plugin off/on` 重载）时才补位，不写 cost/rate。5 条均已实测：工具调用全通（auto / required / 对象三种 `tool_choice`）；视觉 `qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 通，`qwen3.7-max`、`deepseek-v4-flash-0731` 不通；带 `enable_thinking:true` 都返回 reasoning_content。上下文 / 输出取官方模型卡：qwen3.7 三条 1M / 131072，`deepseek-v4-flash-0731` 1M / 384000；Agent 模型无公开上限，不写 limit。
+- 隐藏模型：`qwen3.7-plus`、`qwen3.7-max`、`qwen3.7-flash`、`deepseek-v4-flash-0731`、`qwen3p8-27b-browser-agent` 上游能答但目录不列，插件每次成功拉目录后自动并入模型列表（目录已有时不重复、字段以目录为准），不写 cost/rate。5 条均已实测：工具调用全通（auto / required / 对象三种 `tool_choice`）；视觉 `qwen3.7-plus`、`qwen3.7-flash`、`qwen3p8-27b-browser-agent` 通，`qwen3.7-max`、`deepseek-v4-flash-0731` 不通；带 `enable_thinking:true` 都返回 reasoning_content。上下文 / 输出取官方模型卡：qwen3.7 三条 1M / 131072，`deepseek-v4-flash-0731` 1M / 384000；Agent 模型无公开上限，不写 limit。
 - 响应 `model`（流式每帧、收尾 usage 帧与非流式 JSON）统一回写为请求的公开模型 id（目录 id，去 `kbot/` 前缀，大小写/显示名/别名等价），不透传上游 raw id。
 - 多账号：`maxConcurrency` 为 16。
 

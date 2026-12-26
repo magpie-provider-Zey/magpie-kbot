@@ -1,5 +1,24 @@
 # 更新记录
 
+## 0.3.12-local-9 — 2026-12-27
+
+按 Zey 指示去掉 `hiddenModels` 开关：能用的隐藏模型直接正常并入模型列表，不多一个选项。
+
+改了什么：
+
+- `src/models.mjs`：`mergeHiddenEntries` 去掉 `enabled` 开关，新目录非空时总是追加目录缺席的隐藏模型（目录已列不重复、字段以目录为准；空目录按失败不补位）。
+- `index.mjs` + `package.json`：移除 `PLUGIN_OPTIONS`、`hostOptionOf`、`input.magpie.option` 读取与 provider `options` 声明（`hiddenModels` 选项不再存在）。
+- `tests/nircikt-absorb.test.mjs`：隐藏模型用例改为断言默认并入；删掉开关相关用例。
+- `README.md`、`docs/protocol.md`：同步「自动并入」说明。
+
+怎么验证：
+
+- `node --test`、`node scripts/check.mjs .`、`node scripts/doctor.mjs .`、`plugin off/on` 重载；`magpie provider models kbot` 显示 12 条（7 目录 + 5 隐藏）；3426 实发已暴露模型。
+
+未验证：
+
+- 5 条隐藏模型仍未在 `providers.json` 勾选暴露，没走 3426 实发（勾选由 Zey 在 magpie 里管）。
+
 ## 0.3.12-local-8 — 2026-12-27
 
 按标准补齐隐藏模型：5 条隐藏模型全部给实测能力规则、显示名与元数据；`qwen3.7-plus`、`qwen3.7-max`、`deepseek-v4-flash-0731` 重新实测并补测视觉 / 工具 / 推理。

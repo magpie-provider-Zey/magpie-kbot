@@ -22,24 +22,6 @@ export const CLAIM_ACTION = Object.freeze({
   confirm: "领取 AI 会员活动赠送（一次性活动，已领过服务端会提示）",
 })
 
-export const PLUGIN_OPTIONS = Object.freeze([
-  Object.freeze({
-    key: "hiddenModels",
-    label: "隐藏模型",
-    description: "把上游能答、但目录不列的隐藏模型也列出来（qwen3.7-plus、qwen3.7-max、qwen3.7-flash、deepseek-v4-flash-0731、qwen3p8-27b-browser-agent）。默认关闭。",
-    default: false,
-  }),
-])
-
-function hostOptionOf(input, key) {
-  try {
-    const value = input?.magpie?.option?.(PROVIDER, key)
-    return typeof value === "boolean" ? value : undefined
-  } catch {
-    return undefined
-  }
-}
-
 function credentialOf(auth) {
   try {
     const parsed = JSON.parse(String(auth?.key || auth?.access || "{}"))
@@ -98,7 +80,6 @@ async function mapWithLimit(items, limit, mapper) {
 
 export const KbotPlugin = async (input = {}, options = {}) => {
   const accountsByUtdId = new Map()
-  const hiddenModels = hostOptionOf(input, "hiddenModels") ?? (options.hiddenModels === true)
   const catalog = createCatalogCache({
     load: async (utdId) => normalizeCatalog(await listModels(accountsByUtdId.get(utdId))),
     ...(typeof options.catalogNow === "function" ? { now: options.catalogNow } : {}),
@@ -181,7 +162,6 @@ export const KbotPlugin = async (input = {}, options = {}) => {
       provider: PROVIDER,
       icon: META.icon,
       maxConcurrency: META.maxConcurrency,
-      options: PLUGIN_OPTIONS,
       methods: [
         {
           type: "oauth",
@@ -331,7 +311,7 @@ export const KbotPlugin = async (input = {}, options = {}) => {
         const credential = credentialOf(auth)
         if (!credential) throw new Error("未登录，无法读取上游模型目录")
         const entries = await catalogFor(credential)
-        const visible = availableEntries(mergeHiddenEntries(entries, { enabled: hiddenModels }))
+        const visible = availableEntries(mergeHiddenEntries(entries))
         const map = entriesById(visible)
         if (entries?.[FELL_BACK] || entries?.stale) {
           Object.defineProperty(map, FELL_BACK, { value: true, enumerable: false, configurable: true })
