@@ -86,14 +86,19 @@ export const CATALOG_STALE_TTL_MS = 300000
 // refresh) carries this symbol so the host knows not to treat it as authoritative.
 export const FELL_BACK = Symbol.for("magpie.fellBack")
 
-// Server-confirmed models missing from /harness/models (reported by nircikt/magpie-kbot
-// v1.3.1 probing: the llm route answers them like known models instead of "model not
-// found"). Off by default: opt in with plugin option `hiddenModels: true`. No cost/rate
-// is claimed for them — only fields with evidence.
+// Server-confirmed models missing from /harness/models. The first three were reported by
+// nircikt/magpie-kbot v1.3.1 probing; qwen3.7-flash and qwen3p8-27b-browser-agent were
+// confirmed by local live probing on 2026-12-27 (chat route answers OK, catalog omits
+// them; kimi-k3.2-flash and deepseek-v4.1-flash-1214 answer "llm model not found").
+// Off by default: opt in with plugin option `hiddenModels: true`. No cost/rate is
+// claimed for them; metadata only where there is evidence (qwen3.7-flash from the
+// Alibaba Cloud model card; the browser-agent row keeps id and name only).
 export const HIDDEN_MODELS = Object.freeze([
   Object.freeze({ model: "qwen3.7-plus", name: "Qwen3.7-Plus", contextWindow: 1000000, maxTokens: 64000, deepThinking: true }),
   Object.freeze({ model: "qwen3.7-max", name: "Qwen3.7-Max", contextWindow: 1000000, maxTokens: 64000, deepThinking: true }),
+  Object.freeze({ model: "qwen3.7-flash", name: "Qwen3.7-Flash", contextWindow: 1000000, maxTokens: 131072, deepThinking: true }),
   Object.freeze({ model: "deepseek-v4-flash-0731", name: "DeepSeek-V4-Flash 0731", contextWindow: 1050000, maxTokens: 384000, deepThinking: true }),
+  Object.freeze({ model: "qwen3p8-27b-browser-agent", name: "Qwen3p8-27B Browser Agent" }),
 ])
 
 /** Append hidden models absent from the catalog; catalog fields always win. Empty rows stay empty. */
