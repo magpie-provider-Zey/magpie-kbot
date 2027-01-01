@@ -196,6 +196,11 @@ function reasoningEffortsOf(item) {
   return [...new Set(efforts.map((effort) => String(effort?.value ?? "").trim()).filter(Boolean))]
 }
 
+// qwen4-max 上游目录声明了 reasoningEffortList，但实际 API 拒绝任何 reasoning_effort
+// （low/high/max 均回 LLM_BAD_REQUEST「模型暂时无法处理当前内容」，2027-01-01 实测）；不带 effort 正常 200。
+// 不声明推理挡位，避免客户端/标题生成发 effort 被拒。
+const NO_EFFORT_MODEL_IDS = new Set(["qwen4-max"])
+
 function rateOf(item) {
   const parsed = Number.parseFloat(String(item?.coefficient ?? ""))
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
@@ -303,7 +308,7 @@ function modelTagOf(context, upstreamTag) {
 export function catalogEntryOf(id, groupRows) {
   const rows = Array.isArray(groupRows) && groupRows.length > 0 ? groupRows : [{}]
   const primary = rows[0]
-  const efforts = [...new Set(rows.flatMap((item) => reasoningEffortsOf(item)))]
+  const efforts = NO_EFFORT_MODEL_IDS.has(id) ? [] : [...new Set(rows.flatMap((item) => reasoningEffortsOf(item)))]
   const capabilities = capabilitiesOfModel(id)
   const image = capabilities.vision
   const rawContext = rows.reduce((largest, item) => Math.max(largest, largestContextWindow(item)), 0)
@@ -317,7 +322,7 @@ export function catalogEntryOf(id, groupRows) {
   }, 0)
   const measuredOutput = measuredOutputLimit(id) ?? declaredOutput
   const output = measuredOutput > 0 ? Math.min(declaredOutput || measuredOutput, measuredOutput) : 0
-  const reasoning = rows.some((item) => item?.deepThinking === true) || efforts.length > 0
+  const reasoning = NO_EFFORT_MODEL_IDS.has(id) ? false : (rows.some((item) => item?.deepThinking === true) || efforts.length > 0)
   const disabled = rows.every((item) => item?.show === false)
   const rate = rateOf(primary)
   return {
