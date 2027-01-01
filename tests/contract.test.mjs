@@ -90,12 +90,12 @@ test("两个登录方式都是 oauth，宿主显示账号而不是密钥", () =>
 
 test("本机导入成功结果带凭据与昵称", () => {
   const account = { nickname: "测试账号", userId: "123", utdId: "u", kpsWg: "k", signWg: "s", vcode: "v", serviceTicket: "", userDataDir: "D:/tmp" }
-  const result = _internal.localImportSuccess(account, "免费用户")
+  const result = _internal.localImportSuccess(account, "积分用户")
   assert.equal(result.type, "success")
   assert.equal(result.accountId, "测试账号")
   assert.equal(result.uid, "123")
   assert.equal(JSON.parse(result.key).nickname, "测试账号")
-  assert.equal(result.metadata.plan, "免费用户")
+  assert.equal(result.metadata.plan, "积分用户")
 })
 
 test("工程入口与文档齐全：scripts、NOTICE、README 模型表与命令", () => {

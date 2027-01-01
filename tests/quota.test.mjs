@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
-import { planOf, quotaWindowsOf } from "../src/quota.mjs"
+import { HOST_FREE_PLAN_WORDS, isHostFreePlanName, planOf, quotaWindowsOf } from "../src/quota.mjs"
 
 const capture = JSON.parse(readFileSync(new URL("../docs/reverse/kbot/captures/quota.json", import.meta.url), "utf8"))
 const CAPTURE_NOW = capture.timestamp
@@ -201,7 +201,11 @@ test("画条窗口不带 balance、text、display", () => {
   }
 })
 
-test("plan 来自接口 member_name", () => {
-  assert.equal(planOf(capture.data), "免费用户")
-  assert.equal(planOf({}), "免费用户")
+test("套餐名避开宿主免费套餐字样：上游「免费用户」上报为积分用户", () => {
+  assert.equal(planOf(capture.data), "积分用户")
+  assert.equal(planOf({}), "积分用户")
+  assert.equal(planOf({ member_name: "免费用户", member_type: "NORMAL" }), "积分用户")
+  assert.equal(planOf({ member_name: "AI会员", member_type: "VIP" }), "AI会员")
+  assert.equal(isHostFreePlanName(planOf(capture.data)), false)
+  for (const word of HOST_FREE_PLAN_WORDS) assert.equal(isHostFreePlanName(`Pro ${word}`), true)
 })

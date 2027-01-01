@@ -131,6 +131,8 @@
 
 额度：`POST https://agent-member.quark.cn/1/right/credit/usage`（WSG）。`data` 含 `member_type`、`member_name`、`current_credits`、`monthly_credits`，以及 `five_hours` / `week` / `month` 三个窗口。窗口字段：`limit`、`remaining`、`used`、`remaining_percentage`、`available`；`week` 与 `month` 另有 `reset_at`。插件只用 `five_hours` 与 `week`，`month` 不读，原因见本节末尾。
 
+套餐名：上游对普通账号报 `member_type: "NORMAL"`、`member_name: "免费用户"`，但请求实际扣 `five_hours` / `week` 积分。宿主 `provider.FreePlan()` 把套餐名含 `free` / `trial` / `免费` / `试用` / `体验` 的账号当成免费套餐，在 `expiring` / `free-cheap` 路由下把该席位全部模型标成免费（界面显示「免费 · 不花额度」并隐藏额度条）。插件 `src/quota.mjs` 的 `planOf` 对空或命中这些字样的 `member_name` 上报清单 `subscription.plans[0]`（「积分用户」），其它套餐名原样上报。
+
 卡片映射（`src/quota.mjs`）：
 
 | 情况 | 输出 |

@@ -91,6 +91,21 @@ export function quotaWindowsOf(data, now = Date.now()) {
   return built.map(({ window }) => window)
 }
 
+// Host provider.FreePlan() reads any plan name containing "free", "trial",
+// "免费", "试用" or "体验" as a free-plan seat: FreeExpiring / FreeCheapest then
+// mark all of that seat's models as costing nothing ("免费 · 不花额度"), while
+// every Kbot call draws on the 5-hour / 7-day credit windows. Upstream names
+// this credit tier 免费用户 (member_type NORMAL), so planOf reports the credits
+// label from the manifest instead and keeps every other member_name as sent.
+export const HOST_FREE_PLAN_WORDS = Object.freeze(["free", "trial", "免费", "试用", "体验", "體驗"])
+
+export function isHostFreePlanName(name) {
+  const lower = String(name ?? "").toLowerCase()
+  return HOST_FREE_PLAN_WORDS.some((word) => lower.includes(word))
+}
+
 export function planOf(data) {
-  return String(data?.member_name ?? "").trim() || TRIAL_PLAN
+  const name = String(data?.member_name ?? "").trim()
+  if (!name || isHostFreePlanName(name)) return TRIAL_PLAN
+  return name
 }

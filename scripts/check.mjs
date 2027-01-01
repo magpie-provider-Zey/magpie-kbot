@@ -228,8 +228,18 @@ expect(existsSync(parityPath), "docs/parity.md 存在", "11 维对齐结论要�
 
 const quotaCapturePath = join(ROOT, "docs", "reverse", "kbot", "captures", "quota.json")
 if (existsSync(quotaCapturePath)) {
-  const { quotaWindowsOf } = await import(pathToFileURL(join(ROOT, "src", "quota.mjs")).href)
+  const { HOST_FREE_PLAN_WORDS, isHostFreePlanName, planOf, quotaWindowsOf } = await import(pathToFileURL(join(ROOT, "src", "quota.mjs")).href)
   const quotaCapture = JSON.parse(readFileSync(quotaCapturePath, "utf8"))
+  const planLabel = providers[providerIds[0]]?.subscription?.plans?.[0] ?? ""
+  expect(Boolean(planLabel) && !isHostFreePlanName(planLabel), "套餐标签不含宿主免费套餐字样", `plans[0]=${planLabel}`)
+  expect(planOf(quotaCapture.data) === planLabel, "上游免费套餐名上报为积分标签", `实际 ${planOf(quotaCapture.data)}`)
+  const endpointsPathForPlan = join(ROOT, "docs", "reverse", "kbot", "endpoints.json")
+  const quotaDoc = existsSync(endpointsPathForPlan) ? (JSON.parse(readFileSync(endpointsPathForPlan, "utf8")).quota ?? {}) : {}
+  expect(
+    JSON.stringify(quotaDoc.hostFreePlanWords ?? []) === JSON.stringify([...HOST_FREE_PLAN_WORDS]) && quotaDoc.planReported === planLabel,
+    "套餐判定词与上报标签和逆向文档一致",
+    `文档 ${JSON.stringify(quotaDoc.hostFreePlanWords ?? [])} / ${quotaDoc.planReported ?? ""}`,
+  )
   const WINDOW_KEYS = new Set([
     "name", "used", "amount", "limit", "unit", "display", "resetsAt", "resetSecs",
     "span", "model", "models", "notModels", "family", "pool", "aside", "runsOutAt",

@@ -86,6 +86,11 @@ HTTP 200 但响应体或 SSE 帧是业务错误时按语义转码，文案取上
 - 账号级并发名额：每账号同时最多 `min(4, 清单 maxConcurrency)` 个上游请求，多出的排队，等待预算 120 秒（`KBOT_MAX_INFLIGHT` / `KBOT_QUEUE_WAIT_MS` 可覆盖），超时本地 429 + `Retry-After`，`x-magpie-error-category: concurrency_limit`，文案标注「非欠费」。非流式结束、流结束或取消都释放名额，释放幂等。
 - 额度耗尽不冷却：402 或 429 文案命中额度/积分且不含限流词时标 `quotaExhausted`、`signIn: kept`，不触发账号冷却。
 
+## 额度与套餐
+
+- 5 小时与 7 天额度窗口映射见 `docs/reverse/kbot/protocol.md` 第 6 节；额度缓存 60 秒。
+- 套餐名：`src/quota.mjs` 的 `planOf` 对空或含宿主免费套餐字样（`free` / `trial` / `免费` / `试用` / `体验` / `體驗`）的 `member_name` 上报清单 `subscription.plans[0]`（「积分用户」），其它套餐名原样上报。宿主 `provider.FreePlan()` 命中这些字样时会把席位当免费套餐（界面「免费 · 不花额度」并隐藏额度条），而 Kbot 每次调用实际扣 5 小时 / 7 天积分。
+
 ## 积分活动与领取
 
 - `auth.checkin` 只报服务端凭据：`today_claimed` 等今日字段、`/1/right/bill` 的 `today_gifted`、或使用时记录里北京时间当日的签到/每日/赠送/领取入账（排除月度/充值/购买等）。布尔 true 只证明已发放，`credit` 记 0。无凭据报 `outcome: inactive`（积分按月自动发放，附下次发放时间与当前积分），读失败报 `failed`。

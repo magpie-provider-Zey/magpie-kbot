@@ -1,5 +1,26 @@
 # 更新记录
 
+## 0.3.12-local-8 — 2027-01-01
+
+修复 Kbot 席位被宿主判成免费的问题：上游把普通账号的套餐名报成「免费用户」，宿主 `provider.FreePlan()` 见到「免费」即把席位当免费套餐，在 `expiring` / `free-cheap` 路由下给模型标上「免费 · 不花额度」并隐藏额度条，实际每次调用都扣 5 小时 / 7 天积分。
+
+改了什么：
+
+- `src/quota.mjs`：新增 `HOST_FREE_PLAN_WORDS` 与 `isHostFreePlanName`；`planOf` 对空或含宿主免费套餐字样（`free`、`trial`、`免费`、`试用`、`体验`、`體驗`）的 `member_name` 上报清单 `subscription.plans[0]`，其它套餐名原样上报。
+- `package.json`：`subscription.plans[0]` 改为「积分用户」并补 `source` 说明。
+- `tests/quota.test.mjs`、`tests/contract.test.mjs`：覆盖「免费用户 → 积分用户」、非免费套餐名原样保留与宿主判定词命中。
+- `README.md`、`docs/protocol.md`、`docs/parity.md`、`docs/reverse/kbot/protocol.md`、`docs/reverse/kbot/endpoints.json`：写明上游套餐字段、宿主免费判定冲突与上报标签。
+- `scripts/check.mjs`、`scripts/doctor.mjs`：新增 3 条守卫（标签不含宿主免费字样、捕获账号上报积分标签、判定词与逆向文档一致）。
+
+怎么验证：
+
+- `node --test`、`node scripts/check.mjs .`、`node scripts/doctor.mjs .` 通过。
+- 重载插件后 `magpie quota kbot --json` 套餐显示「积分用户」；经 3426 实发正常。
+
+未验证：
+
+- 宿主路由页 GUI 目检。
+
 ## 0.3.12-local-7 — 2026-12-27
 
 补全目录外模型：上游 `/harness/models` 不列、聊天接口实测可答的 5 条模型并入模型列表，并按实测补齐能力、元数据与文档。

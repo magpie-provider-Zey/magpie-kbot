@@ -155,6 +155,28 @@ export async function runDoctor({
     }
   }
 
+  const quotaPath = join(root, "src", "quota.mjs")
+  const quotaCapturePath = join(root, "docs", "reverse", "kbot", "captures", "quota.json")
+  const planEndpointsPath = join(root, "docs", "reverse", "kbot", "endpoints.json")
+  if (existsSync(quotaPath) && existsSync(quotaCapturePath) && existsSync(planEndpointsPath)) {
+    try {
+      const quota = await import(pathToFileURL(quotaPath).href)
+      const quotaCapture = JSON.parse(readFileSync(quotaCapturePath, "utf8"))
+      const planEndpoints = JSON.parse(readFileSync(planEndpointsPath, "utf8"))
+      const planLabel = provider?.subscription?.plans?.[0] ?? ""
+      add(Boolean(planLabel) && !quota.isHostFreePlanName(planLabel), "套餐标签不含宿主免费套餐字样", `plans[0]=${planLabel}`)
+      add(quota.planOf(quotaCapture.data) === planLabel, "上游免费套餐名上报为积分标签", `实际 ${quota.planOf(quotaCapture.data)}`)
+      const quotaDoc = planEndpoints.quota ?? {}
+      add(
+        JSON.stringify(quotaDoc.hostFreePlanWords ?? []) === JSON.stringify([...quota.HOST_FREE_PLAN_WORDS]) && quotaDoc.planReported === planLabel,
+        "套餐判定词与上报标签和逆向文档一致",
+        "endpoints.json quota.hostFreePlanWords / planReported 与插件不一致",
+      )
+    } catch (error) {
+      add(false, "套餐名判定可加载", String(error?.message ?? error))
+    }
+  }
+
   const storeFile = storeFilesOf(home, env).find((file) => existsSync(file))
   if (!storeFile) {
     add(true, "账号库只读检查（未找到文件，跳过）", "")

@@ -44,10 +44,10 @@
         "subscription": {
           "hasSubscription": true,
           "plans": [
-            "免费用户"
+            "积分用户"
           ],
           "billing": "credits",
-          "source": "agent-member.quark.cn /1/right/credit/usage 返回 member_name / member_type"
+          "source": "agent-member.quark.cn /1/right/credit/usage 返回 member_name / member_type；member_name 含宿主免费套餐字样或为空时上报积分计费标签（src/quota.mjs）"
         },
         "systemPrompt": {
           "firstLine": "",

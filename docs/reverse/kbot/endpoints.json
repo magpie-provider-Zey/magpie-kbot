@@ -158,6 +158,11 @@
     "unusedReason": "week.used 与 month.used 上游报同一值（captures/quota.json 均为 13.33），月度窗口与 7 天窗口分子相同、只差分母，卡片两行重复；5 小时与 7 天覆盖短长两个周期",
     "fields": "limit, remaining, used, remaining_percentage, reset_at, available",
     "planField": "member_name + member_type",
+    "planRaw": "member_type=NORMAL 时 member_name=免费用户",
+    "planReported": "积分用户",
+    "hostFreePlanWords": ["free", "trial", "免费", "试用", "体验", "體驗"],
+    "planRule": "member_name 为空或含 hostFreePlanWords 任一字样时上报清单 subscription.plans[0]（积分用户）；其它套餐名原样上报",
+    "planNote": "宿主 provider.FreePlan() 把含这些字样的套餐名当免费套餐，FreeExpiring / FreeCheapest 路由会把席位判成免费（界面「免费 · 不花额度」并隐藏额度条）；Kbot 每次调用实际扣 5 小时 / 7 天积分，因此上报名避开这些字样",
     "evidence": "captures/quota.json",
     "unitWord": "积分（protocol.md 第 6 节：计费单位是积分；接口没有 unit 字段）",
     "card": {
