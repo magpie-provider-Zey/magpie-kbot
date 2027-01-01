@@ -20,6 +20,12 @@ const FORWARDED_FIELDS = [
 const TOOL_CHOICES = new Set(["none", "auto", "required"])
 const QUEUE_BUSY_NOTICE = "并发/频率，非欠费：余额与积分充足，无需充值"
 
+// 上游对 qwen4-max 的瞬时 429「当前模型请求较多」（标题/低挡请求高发，2027-01-01 实测）：
+// 非流式请求遇 429 退避重试，避免把瞬时限流直接抛给宿主导致账号冷却/改道。
+const RATE_RETRY_MAX = 2
+const RATE_RETRY_BASE_MS = 1200
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
 // Quota exhaustion is the host's failCredit path, not a rate storm: it must never start
 // an account cooldown (otherwise "out of credits" would be misreported as "rate limited").
 function isQuotaExhausted(error) {
@@ -193,6 +199,8 @@ export function upstreamPayload({ model, body, messages, requestId = randomUUID(
   for (const field of FORWARDED_FIELDS) {
     if (body?.[field] !== undefined && body[field] !== null) payload[field] = body[field]
   }
+  // qwen4-max 拒绝任何 reasoning_effort（2027-01-01 实测）：出网前剥掉。
+  if (String(model) === "qwen4-max") delete payload.reasoning_effort
   const tools = normalizeTools(body?.tools)
   if (tools) {
     const choice = normalizeToolChoice(body?.tool_choice, model)
@@ -362,27 +370,38 @@ export async function chatResponse({
     const toolCalls = []
     let finishReason = null
     let usage = null
-    try {
-      const result = await upstreamChat(account, {
-        payload,
-        signal,
-        firstByteTimeoutMs,
-        idleTimeoutMs,
-        onFrame(frame) {
-          const delta = deltaOf(frame)
-          if (typeof delta?.content === "string") text += delta.content
-          if (typeof delta?.reasoning_content === "string") reasoningContent += delta.reasoning_content
-          if (Array.isArray(delta?.tool_calls)) mergeToolCalls(toolCalls, delta.tool_calls)
-          finishReason = finishOf(frame) ?? finishReason
-        },
-      })
-      usage = result.usage
-    } catch (error) {
-      releaseSlot()
-      if (isAborted(signal)) return cancelResponse()
-      noteFailure(error)
-      return responseFromError(error)
+    let result = null
+    for (let attempt = 0; ; attempt++) {
+      try {
+        result = await upstreamChat(account, {
+          payload,
+          signal,
+          firstByteTimeoutMs,
+          idleTimeoutMs,
+          onFrame(frame) {
+            const delta = deltaOf(frame)
+            if (typeof delta?.content === "string") text += delta.content
+            if (typeof delta?.reasoning_content === "string") reasoningContent += delta.reasoning_content
+            if (Array.isArray(delta?.tool_calls)) mergeToolCalls(toolCalls, delta.tool_calls)
+            finishReason = finishOf(frame) ?? finishReason
+          },
+        })
+        break
+      } catch (error) {
+        if (isAborted(signal)) { releaseSlot(); return cancelResponse() }
+        const retryable = error?.status === 429 && !isQuotaExhausted(error) && attempt < RATE_RETRY_MAX
+        if (!retryable) {
+          releaseSlot()
+          noteFailure(error)
+          return responseFromError(error)
+        }
+        const retryAfterMs = Number(error?.retryAfter) > 0 ? Number(error.retryAfter) * 1000 : 0
+        await sleepMs(Math.max(retryAfterMs, RATE_RETRY_BASE_MS * (attempt + 1)))
+        if (isAborted(signal)) { releaseSlot(); return cancelResponse() }
+        text = ""; reasoningContent = ""; toolCalls.length = 0; finishReason = null
+      }
     }
+    usage = result.usage
     releaseSlot()
     gate?.noteSuccess?.(gateKey)
     const calls = sanitizeToolCalls(toolCalls, completionId)
